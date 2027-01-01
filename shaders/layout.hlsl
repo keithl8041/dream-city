@@ -13,7 +13,7 @@ void main(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
     bool river = isRiver(cell.x); int mt = megaType(cell), bt = blockType(cell); uint flags = 0;
     Part p = box(0, 0, 0); float share = 1;
     if (k < FIXED && !river) {
-        if (mt >= 0) { if (k < megaParts(mt)) p = megaPart(cell, mt, k); }
+        if (mt >= 0) { if (k < megaParts(mt)) { p = megaPart(cell, mt, k); flags |= gWall << 16 | gRoof << 20; if (gRoof != R_HELIPAD && p.h.y > 1) flags |= F_RIM; } }
         else if (bt == B_LOTS) {
             uint j = k >> 2;
             if (j < LOTPARTS) {
@@ -29,7 +29,7 @@ void main(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
                     if (L.plan == PLAN_GARDEN && j == 0) flags |= R_GARDEN << 20;
                     else if (L.plan == PLAN_STEP && j < 2) flags |= (L.s.y < 0.5 ? R_GARDEN : R_BAR) << 20;
                     else if (L.plan != PLAN_BOX && j == 1 && p.h.y > 6 && L.plan != PLAN_GARDEN) flags |= (1 + (uint)(frac(L.s.y * 17) * 8)) << 20;
-                    else if (j == 7) flags |= (L.s.y < 0.5 ? R_POOL : R_GARDEN) << 20;
+                    else if (j == 7) flags |= F_RIM | (L.s.y < 0.5 ? R_POOL : R_GARDEN) << 20;
                     else if (last) flags |= (1 + (uint)(frac(L.s.x * 23 + L.s.z) * 8)) << 20;
                 }
             }

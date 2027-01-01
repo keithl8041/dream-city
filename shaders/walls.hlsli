@@ -73,6 +73,14 @@ float relief(uint wall, float2 bay, float3 h) {
     if (wall == W_CRATE || wall == W_BAY) return 0.5 + 1.1 * (min(bay.x, bay.y) < 0.25);
     return wall == W_PLATE ? 0.5 + h.x : 1;
 }
+// Open bays in a hull, lit from within, with marker lights round each mouth.
+float3 hangarLight(Part P, float2 uv, float len, float H) {
+    float n = max(1, floor(len / 15)), i = floor(uv.x * n); float2 m = float2(abs(frac(uv.x * n) - 0.5) * len / n, uv.y * H), h = float2(len / n * 0.36, H * 0.74); float e = min(h.x - m.x, min(m.y - H * 0.12, h.y + H * 0.12 - m.y));
+    float3 w = lerp(pal[P_WARM].rgb, pal[P_HEAD].rgb, 0.35);
+    if (e < 0) return e > -0.35 ? pal[P_COOL].rgb * 1.6 * (frac((m.x + m.y) * 0.5 - scroll(0.5)) < 0.5) : 0.02 * pal[P_EDGE].rgb;
+    float up = (m.y - H * 0.12) / (H * 0.74); return w * (0.25 + 1.5 * up * up + 1.1 * exp(-3 * e)) * (1 - 0.7 * softBox(float2(m.x - 1.2, m.y - H * 0.25), float2(2.2, 0.9), 0.3));     // a parked craft as a silhouette
+}
+float3 paintOf(Part P) { float h = P.rnd.z; return (h < 0.2 ? float3(0.9, 0.25, 0.1) : h < 0.4 ? float3(0.1, 0.4, 0.85) : h < 0.55 ? float3(0.85, 0.6, 0.1) : h < 0.7 ? float3(0.1, 0.6, 0.4) : h < 0.85 ? float3(0.6, 0.62, 0.65) : float3(0.55, 0.12, 0.3)) * (0.6 + 0.6 * P.rnd.x); }
 bool screenFace(Part P, uint flags, uint face) { return (flags & F_SCREEN) && face == (P.rnd.z > 0.5 ? 2u : 1u); }
 float3 screenLight(Part P, int2 cell, uint pk, float2 su, float asp) {      // su 0..1 over the screen
     return accent(P.rnd.y * 1.3) * signage(su, asp, uint3(asuint(cell.x) * 17u + (pk & 3), asuint(cell.y), seed + 700u), P.rnd.y) * 1.5;

@@ -83,7 +83,7 @@ struct Part {
     float3 c, h, ax, az; float taper, top; float3 rnd;
     float round;    // 1 = cylinder of radius h.x
     int lat;        // exposed structure: 0 none, 1 diagrid, 2 mega-bracing, 3 bare frame
-    int win;        // 0 blank, 1 offices, 2 sparse industrial, 3 neon sign, 4 glasshouse
+    int win;        // 0 blank, 1 offices, 2 sparse industrial, 3 neon sign, 4 glasshouse, 5 hangar bays, 6 painted freight
     bool solid;
 };
 float3 partPoint(Part p, float3 l) {        // l in -1..1
@@ -97,6 +97,29 @@ Part box(float3 c, float3 h, float yaw) {
 Part cyl(float3 c, float r, float hh, float taper) { Part p = box(c, float3(r, hh, r), 0); p.round = 1; p.taper = taper; return p; }
 
 static const uint NPARTS = 24;
+
+// Wall and roof types, drawn in detail up close (detail.hlsl) and hinted at from afar (structure.hlsl).
+#define W_NONE 0
+#define W_MULLION 1
+#define W_BALCONY 2
+#define W_FIN 3
+#define W_LEDGE 4
+#define W_PIPE 5
+#define W_STAIR 6
+#define W_BAY 7
+#define W_LOUVRE 8
+#define W_CRATE 9       // brise-soleil
+#define W_CORE 10       // service shafts
+#define W_PLATE 11
+#define R_NONE 0
+#define R_HELIPAD 1
+#define R_FANS 2
+#define R_DISH 3
+#define R_POOL 4
+#define R_SOLAR 5
+#define R_TANK 6
+#define R_BAR 7
+#define R_GARDEN 8
 
 // ---- landmarks: one per 4x4 blocks, most of the time. Placement is mirrored by megaCell() in renderer.cpp ----
 #define M_TWIST 0
@@ -125,8 +148,8 @@ int megaType(int2 cell) {
     if (r < 14) return M_LAUNCH;
     r = (r - 14) % 9u; return r < 7 ? (int)r : r == 7 ? M_PYRAMID : M_HYPER;
 }
-uint megaParts(int t) {
-    return t == M_RING ? 23 : t == M_CANTILEVER ? 13 : t == M_SPHERE ? 20 : t == M_ELEVATOR ? 13 : t == M_PYRAMID ? 11 : t == M_LAUNCH ? 19 : 24;
+uint megaParts(int t) {        // at most FIXED
+    static const uint n[11] = {38, 40, 44, 51, 32, 50, 41, 52, 34, 36, 50}; return n[t];
 }
 float2 blockMid(int2 cell) {
     return (float2(roadHalfX(cell.x), roadHalfZ(cell.y)) + PITCH - float2(roadHalfX(cell.x + 1), roadHalfZ(cell.y + 1))) * 0.5;
@@ -137,71 +160,135 @@ float3 launchState(int2 cell) {
     return float3(t > 2 ? 5.5 * (t - 2) * (t - 2) : 0, smoothstep(22, 45, s), t);
 }
 
+static uint gWall, gRoof;       // wall and roof type of the landmark part just made, set by megaPart()
+void dress(uint wall, uint roof) { gWall = wall; gRoof = roof; }
+Part bar(float3 c, float3 along, float3 side, float3 h) { Part p = box(c, h, 0); p.ax = along; p.az = side; p.win = 0; return p; }     // any orientation
+Part slab(float3 c, float3 h, float yaw) { Part p = box(c, h, yaw); p.win = 0; return p; }
+Part disc(float3 c, float r, float hh) { Part p = cyl(c, r, hh, 1); p.win = 0; return p; }
+
+// Landmarks are machines: whatever is heavy is visibly carried, or visibly floats.
 Part megaPart(int2 cell, int type, uint k) {
     float3 r = cellHash(cell, 50), q = cellHash(cell, 51);
-    float2 m = blockMid(cell); float f = (k + 0.5) / 24.0, yaw0 = floor(r.y * 2) * 1.5707963, sg = q.x < 0.5 ? -1 : 1;
-    Part p = box(0, 0, 0);
-    if (type == M_TWIST) {          // diagrid tube, heaviest at the base
-        float H = 300 + 130 * r.x, w = 26 * (1 - 0.6 * f);
-        p = box(float3(m.x, H * f, m.y), float3(w, H / 48, w), sg * f * (1.0 + 1.2 * r.z)); p.lat = 1; p.top = H;
-    } else if (type == M_DIAMOND) { // floats: ground emitter, receiver plate, hull
-        if (k == 23) p = cyl(float3(m.x, 4, m.y), 25, 4, 0.8);
-        else if (k == 22) p = cyl(float3(m.x, 101 + 5 * osc(0.12, q.y * 9), m.y), 9, 2.5, 1.5);
-        else {
-            float g = (k + 0.5) / 22.0, y = 108 + 185 * g + 5 * osc(0.12, q.y * 9), w = g < 0.66 ? lerp(5, 44, g / 0.66) : lerp(44, 8, (g - 0.66) / 0.34);
-            p = box(float3(m.x, y, m.y), float3(w, 185 / 44.0 * 0.82, w), 0.785 * r.z + camPos.w * (TAU * 6 / TWRAP) * sg);
-        }
-        if (k >= 22) p.win = 0; p.top = 300;
-    } else if (type == M_RING) {    // floats above an emitter
-        if (k == 22) { p = cyl(float3(m.x, 5, m.y), 27, 5, 0.75); p.win = 0; p.top = 10; }
-        else {
-            float a = (k + 0.5) / 22.0 * TAU, R = 72 + 18 * r.x, yw = yaw0 + 0.25 * osc(0.06, q.y * 9);
-            float3 o = float3(cos(yw), 0, sin(yw)), t = -sin(a) * o + float3(0, cos(a), 0);
-            p.c = float3(m.x, 118 + R + 4 * osc(0.1, q.z * 9), m.y) + (cos(a) * o + float3(0, sin(a), 0)) * R;
-            p.h = float3(R * 0.1436, 7, 11); p.ax = t; p.az = float3(-sin(yw), 0, cos(yw)); p.top = 250;
-        }
-    } else if (type == M_HELIX) {   // two strands tied to a central core by floor plates
-        float H = 300 + 90 * r.x; p.top = H;
-        if (k < 18) {
-            uint s = k & 1; float g = ((k >> 1) + 0.5) / 9.0, a = g * (3.6 + 1.5 * r.z) * sg + s * 3.1415927;
-            p = box(float3(m.x + 19 * cos(a), H * g, m.y + 19 * sin(a)), float3(9, H / 18 * 1.04, 10), a);
-        } else if (k == 18) { p = cyl(float3(m.x, H * 0.52, m.y), 7, H * 0.52, 0.7); p.lat = 1; }
-        else { p = cyl(float3(m.x, H * (k - 18.5) / 5.0, m.y), 25, 1.6, 1); p.win = 0; }
+    float2 m = blockMid(cell); float f = (k + 0.5) / 24.0, yaw0 = floor(r.y * 2) * 1.5707963, sg = q.x < 0.5 ? -1 : 1, H;
+    Part p = box(0, 0, 0); dress(W_NONE, R_NONE);
+    if (type == M_TWIST) {          // diagrid tube, heaviest at the base, with plant levels between collars and an open crown
+        H = 300 + 130 * r.x; float turn = sg * (1.0 + 1.2 * r.z);
+        if (k < 24) {
+            float w = 26 * (1 - 0.6 * f); bool plant = k % 6 == 5 && k < 23; if (plant) w *= 0.84;
+            p = box(float3(m.x, H * f, m.y), float3(w, H / 48, w), turn * f); p.lat = 1; if (plant) { p.win = 0; dress(W_LOUVRE, 0); } else dress(W_FIN, k == 23 ? R_HELIPAD : 0);
+        } else if (k < 30) { uint s = 6 * ((k - 24) >> 1) + 5 + (k & 1); float g = s / 24.0, w = 26 * (1 - 0.6 * g) * 1.07; p = slab(float3(m.x, H * g, m.y), float3(w, 0.8, w), turn * g); }
+        else if (k < 34) { float a = (k - 30) * 1.5707963 + 0.785 + turn, w = 26 * 0.4 * 1.3; p = slab(float3(m.x + w * cos(a), H + 9, m.y + w * sin(a)), float3(2.2, 15, 0.7), a); p.taper = 0.35; }
+        else if (k == 34) p = disc(float3(m.x, H + 15, m.y), 11, 0.6);
+        else if (k == 35) { p = cyl(float3(m.x, H + 26, m.y), 1.1, 26, 0.1); p.win = 0; }
+        else if (k == 36) { p = box(float3(m.x, 4.5, m.y), float3(33, 4.5, 33), 0); dress(W_LEDGE, R_GARDEN); }
+        else { p = box(float3(m.x, 12, m.y), float3(28.5, 3, 28.5), 0); dress(W_CRATE, R_POOL); }
         p.top = H;
-    } else if (type == M_CANTILEVER) {  // blocks hung off a braced core in balanced pairs
-        float H = 330;
+    } else if (type == M_DIAMOND) { // floats: ground emitter, receiver plate, plated hull with hangars round its waist
+        float y0 = 5 * osc(0.12, q.y * 9), yaw = 0.785 * r.z + camPos.w * (TAU * 6 / TWRAP) * sg;
+        if (k == 23) { p = cyl(float3(m.x, 4, m.y), 25, 4, 0.8); p.win = 0; }
+        else if (k == 22) { p = cyl(float3(m.x, 101 + y0, m.y), 9, 2.5, 1.5); p.win = 0; }
+        else if (k < 22) {
+            float g = (k + 0.5) / 22.0, g0 = k / 22.0, g1 = (k + 1) / 22.0, w = g < 0.66 ? lerp(5, 44, g / 0.66) : lerp(44, 8, (g - 0.66) / 0.34);
+            p = box(float3(m.x, 108 + 185 * g + y0, m.y), float3(w, 185 / 44.0 * (k % 4 == 3 ? 0.6 : 0.94), w), yaw);
+            if (k == 13 || k == 14 || k == 9) p.win = 5; else if (k % 4 == 3 || k < 3) { p.win = 0; dress(W_PLATE, 0); } else dress(k & 1 ? W_PLATE : W_FIN, 0);
+            if (k % 4 == 3) p.h.xz *= 0.93;
+        } else if (k < 28) { float a = yaw + (k - 24) * 1.5707963; float3 d = float3(cos(a), 0, sin(a)); p = slab(float3(m.x, 108 + 185 * 0.64 + y0 - 4.4, m.y) + d * 50, float3(8, 0.8, 5), a); }     // landing stages
+        else if (k < 32) { float a = yaw + (k - 28) * 1.5707963 + 0.785; float3 d = float3(cos(a), 0, sin(a)); p = slab(float3(m.x, 108 + 185 * 0.60 + y0, m.y) + d * 57, float3(4.5, 17, 0.7), a); p.taper = 0.7; }    // stabiliser vanes
+        else if (k == 32) p = disc(float3(m.x, 120 + y0, m.y), 15, 0.9);
+        else if (k == 33) p = disc(float3(m.x, 150 + y0, m.y), 30, 0.9);
+        else if (k == 34) { p = cyl(float3(m.x, 296 + y0, m.y), 7, 3.5, 0.4); }
+        else if (k == 35) { p = cyl(float3(m.x, 318 + y0, m.y), 0.8, 19, 0.1); p.win = 0; }
+        else { float a = (k - 36) * 1.5707963 + 0.785; p = slab(float3(m.x + 30 * cos(a), 7, m.y + 30 * sin(a)), float3(2.5, 7, 4), a); p.taper = 0.6; }       // emitter yokes
+        p.top = 300;
+    } else if (type == M_RING) {    // a wheel above an emitter: habitat ring, outboard modules, spokes and hub
+        float R = 72 + 18 * r.x, yw = yaw0 + 0.25 * osc(0.06, q.y * 9); float3 o = float3(cos(yw), 0, sin(yw)), n = float3(-sin(yw), 0, cos(yw)), mid = float3(m.x, 118 + R + 4 * osc(0.1, q.z * 9), m.y);
+        if (k == 22) { p = cyl(float3(m.x, 5, m.y), 27, 5, 0.75); p.win = 0; p.top = 10; }
+        else if (k < 22) {
+            float a = (k + 0.5) / 22.0 * TAU; p = bar(mid + (cos(a) * o + float3(0, sin(a), 0)) * R, -sin(a) * o + float3(0, cos(a), 0), n, float3(R * 0.1436, 7, 11));
+            if (k % 4 == 3) { p.h.y = 5.5; p.h.z = 9; dress(W_PLATE, 0); } else { p.win = 1; dress(W_LEDGE, 0); } p.top = 250;
+        } else if (k < 34) { float a = (2 * (k - 23) + 0.5) / 22.0 * TAU; p = bar(mid + (cos(a) * o + float3(0, sin(a), 0)) * (R + 10), -sin(a) * o + float3(0, cos(a), 0), n, float3(6, 3.2, 7)); p.win = k & 1 ? 1 : 5; dress(k & 1 ? W_BAY : 0, 0); }
+        else if (k < 40) { float a = (k - 34) / 6.0 * TAU + 0.26; float3 d = cos(a) * o + float3(0, sin(a), 0); p = bar(mid + d * (R + 6) * 0.5, d, n, float3((R - 20) * 0.5, 1.3, 1.6)); p.lat = 2; }
+        else if (k == 40) { p = bar(mid, o, cross(o, n), float3(14, 7, 14)); p.round = 1; p.win = 1; }
+        else if (k == 41) { p = bar(mid, o, cross(o, n), float3(6, 17, 6)); p.round = 1; }
+        else { p = bar(mid + n * (k == 42 ? 17 : -17), o, cross(o, n), float3(10, 1, 10)); p.round = 1; }
+        p.top = max(p.top, 250);
+    } else if (type == M_HELIX) {   // two inhabited strands tied to a central core by struts and floor plates
+        H = 300 + 90 * r.x; float tw = (3.6 + 1.5 * r.z) * sg;
+        if (k < 18 || (k >= 29 && k < 47)) {
+            uint i = k < 18 ? k : k - 29, s = i & 1; float g = ((i >> 1) + 0.5) / 9.0, a = g * tw + s * 3.1415927;
+            if (k < 18) { p = box(float3(m.x + 19 * cos(a), H * g, m.y + 19 * sin(a)), float3(9, H / 18 * 0.98, 10), a); dress(s ? W_BALCONY : W_BAY, i > 15 ? R_GARDEN : 0); }
+            else { p = slab(float3(m.x + 9 * cos(a), H * g - H / 18 * 0.9, m.y + 9 * sin(a)), float3(8, 1.1, 2.2), a); p.lat = 2; }
+        } else if (k == 18) { p = cyl(float3(m.x, H * 0.52, m.y), 7, H * 0.52, 0.7); p.lat = 1; }
+        else if (k < 29) { float j = k - 19; bool plant = (k - 19) % 4 == 2; p = disc(float3(m.x, H * (j + 1) / 11, m.y), plant ? 21 : 25, plant ? 3.2 : 0.9); if (plant) dress(W_LOUVRE, 0); }
+        else if (k == 47) p = disc(float3(m.x, H * 1.04, m.y), 13, 1.2);
+        else if (k == 48) { p = cyl(float3(m.x, H * 1.04 + 20, m.y), 0.9, 20, 0.1); p.win = 0; }
+        else if (k == 49) { p = cyl(float3(m.x, 4, m.y), 33, 4, 1); dress(W_MULLION, R_POOL); }
+        else { p = cyl(float3(m.x, 11, m.y), 28, 3, 0.9); dress(W_CRATE, R_GARDEN); }
+        p.top = H;
+    } else if (type == M_CANTILEVER) {  // blocks hung off a braced core in balanced pairs, each on its own truss
+        H = 330;
         if (k == 0) { p = box(float3(m.x, H * 0.5, m.y), float3(7.5, H * 0.5, 7.5), yaw0); p.lat = 2; p.taper = 0.8; }
         else if (k == 11) { p = cyl(float3(m.x, H + 22, m.y), 1.6, 22, 0.2); p.win = 0; }
-        else if (k == 12) { p = box(float3(m.x, 7, m.y), float3(28, 7, 28), yaw0); p.taper = 0.85; }
-        else {
-            uint pr = (k - 1) >> 1; float side = (k & 1) ? 1 : -1, ang = yaw0 + (pr & 1) * 1.5707963;
+        else if (k == 12) { p = box(float3(m.x, 7, m.y), float3(28, 7, 28), yaw0); p.taper = 0.85; dress(W_LEDGE, R_GARDEN); }
+        else if (k < 23) {
+            uint i = k < 11 ? k : k - 12, pr = (i - 1) >> 1; float side = (i & 1) ? 1 : -1, ang = yaw0 + (pr & 1) * 1.5707963;
             float2 d = float2(cos(ang), sin(ang)) * side * (21 - pr);
-            p = box(float3(m.x + d.x, 48 + pr * 58 + ((k & 1) ? 0 : 7), m.y + d.y), float3(15 - pr * 0.8, 13 + 5 * frac(r.x * 9 + k * 0.37), 15 - pr), ang);
-        }
+            p = box(float3(m.x + d.x, 48 + pr * 58 + ((i & 1) ? 0 : 7), m.y + d.y), float3(15 - pr * 0.8, 13 + 5 * frac(r.x * 9 + i * 0.37), 15 - pr), ang);
+            if (k > 12) { p.c.y -= p.h.y + 3; p.h = float3(p.h.x * 0.97, 3, p.h.z * 0.9); p.win = 0; p.lat = 2; p.solid = false; }
+            else { uint s = (i * 5 + (uint)(q.z * 8)) % 4; dress(s == 0 ? W_BALCONY : s == 1 ? W_CRATE : s == 2 ? W_BAY : W_FIN, s == 0 ? R_GARDEN : s == 1 ? R_HELIPAD : s == 2 ? R_POOL : R_BAR); }
+        } else if (k < 28) p = slab(float3(m.x, 48 + (k - 23) * 58 + 22, m.y), float3(10.5, 1.2, 10.5), yaw0);
+        else { float a = yaw0 + (k - 28) * 1.5707963 + 0.785; p = slab(float3(m.x + 9.6 * cos(a), 165, m.y + 9.6 * sin(a)), float3(0.6, 165, 0.6), a); }        // lift rails
         p.top = H;
-    } else if (type == M_SPHERE) {  // globe on a flared stem
-        if (k == 18) { p = cyl(float3(m.x, 96, m.y), 15, 96, 0.42); p.lat = 1; }
-        else if (k == 19) p = cyl(float3(m.x, 6, m.y), 32, 6, 0.72);
-        else { float g = (k + 0.5) / 9.0 - 1, R = 47; p = cyl(float3(m.x, 228 + g * R, m.y), R * sqrt(1 - g * g), R / 18 * 0.84, 1); }
+    } else if (type == M_SPHERE) {  // geodesic globe on a flared stem, with decks and a docking ring
+        const float R = 47;
+        if (k < 18) {
+            float g0 = k / 9.0 - 1, g1 = (k + 1) / 9.0 - 1, r0 = max(R * sqrt(saturate(1 - g0 * g0)), 7), r1 = max(R * sqrt(saturate(1 - g1 * g1)), 7);
+            p = cyl(float3(m.x, 228 + (g0 + g1) * 0.5 * R, m.y), r0, R / 18, r1 / r0); p.lat = k % 3 == 2 ? 0 : 1;
+            if (k == 8 || k == 9) p.win = 5; else if (k % 3 == 1) { p.win = 0; dress(W_PLATE, 0); } else dress(W_MULLION, 0);
+        } else if (k == 18) { p = cyl(float3(m.x, 96, m.y), 15, 96, 0.42); p.lat = 1; }
+        else if (k == 19) { p = cyl(float3(m.x, 6, m.y), 32, 6, 0.9); dress(W_LEDGE, R_GARDEN); }
+        else if (k == 20) { p = cyl(float3(m.x, 16, m.y), 23, 4, 0.8); dress(W_CRATE, R_SOLAR); }
+        else if (k < 24) { float g = k == 21 ? -0.55 : k == 22 ? 0.45 : 0.78; p = disc(float3(m.x, 228 + g * R, m.y), R * sqrt(1 - g * g) + 4, 0.6); }
+        else if (k < 40) { float a = (k - 24) / 16.0 * TAU; p = slab(float3(m.x + 59 * cos(a), 228, m.y + 59 * sin(a)), float3(2.6, 1.9, 59 * 0.2), a); p.win = k & 1 ? 1 : 0; }
+        else if (k < 44) { float a = (k - 40) * 1.5707963; p = slab(float3(m.x + 52 * cos(a), 228, m.y + 52 * sin(a)), float3(5.5, 1.1, 1.5), a); }
+        else if (k < 48) { float a = (k - 44) * 1.5707963 + 0.785; p = slab(float3(m.x + 15 * cos(a), 92, m.y + 15 * sin(a)), float3(1.5, 92, 1.5), a); p.lat = 3; }
+        else if (k == 48) { p = cyl(float3(m.x, 297, m.y), 0.9, 20, 0.1); p.win = 0; }
+        else p = cyl(float3(m.x, 276, m.y), 9, 2.5, 0.8);
         p.top = 330;
-    } else if (type == M_ARCH) {    // catenary twins: pure compression, tied by bridges
-        float H = 290 + 80 * r.x, yw = yaw0 + 0.4 * (r.z - 0.5); float2 d = float2(cos(yw), sin(yw)); p.top = H;
+    } else if (type == M_ARCH) {    // catenary twins: pure compression, tied by bridges, an observatory as the keystone
+        H = 290 + 80 * r.x; float yw = yaw0 + 0.4 * (r.z - 0.5); float2 d = float2(cos(yw), sin(yw)); p.top = H;
         if (k < 20) {
-            float s = k & 1 ? 1 : -1, g = ((k >> 1) + 0.5) / 10.0, lean = 34 * (1 - g * g) * s;
-            p = box(float3(m.x + d.x * lean, H * g, m.y + d.y * lean), float3(13 - 6 * g, H / 20, 18 - 8 * g), yw); p.lat = 2;
-        } else if (k < 23) { float g = 0.28 + 0.22 * (k - 20); p = box(float3(m.x, H * g, m.y), float3(34 * (1 - g * g), 3.2, 6), yw); }
-        else { p = box(float3(m.x, 4, m.y), float3(33, 4, 26), yw); p.win = 0; }
+            float s = k & 1 ? 1 : -1, g = ((k >> 1) + 0.5) / 10.0, lean = 34 * (1 - g * g) * s; bool plant = (k >> 1) % 4 == 3;
+            p = box(float3(m.x + d.x * lean, H * g, m.y + d.y * lean), float3(13 - 6 * g, H / 20 * (plant ? 0.8 : 1), 18 - 8 * g), yw); p.lat = 2;
+            if (plant) { p.win = 0; dress(W_LOUVRE, 0); } else dress(k & 1 ? W_FIN : W_BALCONY, R_NONE);
+        } else if (k < 23 || (k >= 26 && k < 29)) { bool under = k >= 26; float g = 0.28 + 0.22 * (under ? k - 26 : k - 20); p = box(float3(m.x, H * g - (under ? 5.6 : 0), m.y), float3(34 * (1 - g * g), under ? 2.4 : 3.2, 6), yw); if (under) { p.win = 0; p.lat = 2; p.solid = false; } else dress(W_MULLION, R_GARDEN); }
+        else if (k == 23) { p = box(float3(m.x, 4, m.y), float3(33, 4, 26), yw); dress(W_LEDGE, R_POOL); }
+        else if (k == 24) { p = cyl(float3(m.x, H + 4, m.y), 14, 4, 1.15); dress(W_LEDGE, R_DISH); }
+        else if (k == 25) { p = cyl(float3(m.x, H + 26, m.y), 1, 18, 0.1); p.win = 0; }
+        else if (k < 37) { uint i = k - 29; float s = i & 1 ? 1 : -1, g = ((i >> 1) + 1) * 0.2, lean = 34 * (1 - g * g) * s; p = slab(float3(m.x + d.x * lean, H * g, m.y + d.y * lean), float3(14.6 - 6 * g, 0.8, 19.6 - 8 * g), yw); }
+        else { float s = k & 1 ? 1 : -1; p = slab(float3(m.x, 13, m.y) + float3(-d.y, 0, d.x) * (k < 39 ? 22 : -22) + float3(d.x, 0, d.y) * s * 9, float3(1.3, 13, 1.3), yw); }     // portal columns
         p.top = H;
-    } else if (type == M_ELEVATOR) {    // space elevator anchor station
-        if (k < 5) { p = cyl(float3(m.x, 14 + 25 * k, m.y), 34 - 6.2 * k, 12.5, 0.84); p.lat = k & 1; }
-        else if (k < 9) { float a = (k - 5) * 1.5707963 + 0.785; p = box(float3(m.x + 38 * cos(a), 36, m.y + 38 * sin(a)), float3(4.5, 36, 4.5), a); p.taper = 0.5; p.lat = 2; }
-        else { float a = (k - 9) * 1.5707963 + 0.785; p = box(float3(m.x + 23 * cos(a), 42, m.y + 23 * sin(a)), float3(15, 1.5, 2), a); p.win = 0; }
+    } else if (type == M_ELEVATOR) {    // space elevator anchor station: decks, buttresses, docks and freight
+        if (k < 5) { p = cyl(float3(m.x, 14 + 25 * k, m.y), 34 - 6.2 * k, 12.5, 0.84); p.lat = k & 1; dress(k == 0 ? W_CORE : k & 1 ? W_MULLION : W_PLATE, 0); if (k == 2) p.win = 5; }
+        else if (k < 9) { float a = (k - 5) * 1.5707963 + 0.785; p = box(float3(m.x + 38 * cos(a), 36, m.y + 38 * sin(a)), float3(4.5, 36, 4.5), a); p.taper = 0.5; p.lat = 2; dress(W_STAIR, 0); }
+        else if (k < 13) { float a = (k - 9) * 1.5707963 + 0.785; p = slab(float3(m.x + 23 * cos(a), 42, m.y + 23 * sin(a)), float3(15, 1.5, 2), a); }
+        else if (k < 18) p = disc(float3(m.x, 26.5 + 25 * (k - 13), m.y), 36 - 6.2 * (k - 13), 0.7);
+        else if (k < 30) { uint i = k - 18; float a = i * (TAU / 6) + (i < 6 ? 0 : 0.52), y = i < 6 ? 64 : 92, rr = i < 6 ? 30 : 22; bool up = false; p = disc(float3(m.x + rr * cos(a), y, m.y + rr * sin(a)), 4.6, 0.5); dress(0, R_HELIPAD); }     // landing discs on arms
+        else if (k < 36) { float a = (k - 30) * (TAU / 6); p = slab(float3(m.x + 23 * cos(a), 63, m.y + 23 * sin(a)), float3(7, 0.6, 0.9), a); }
+        else if (k < 48) { uint i = k - 36; float2 s = float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1); float j = i >> 2; p = box(float3(m.x + s.x * (25 + 2.9 * j), 1.3 + (j == 1 ? 2.6 : 0), m.y + s.y * 33), float3(1.25, 1.3, 3.1), 0); p.win = 6; }
+        else if (k == 48) { p = cyl(float3(m.x, 134, m.y), 8, 8, 0.75); p.win = 0; dress(W_PLATE, 0); }
+        else { float a = (k - 49) * (TAU / 3); p = slab(float3(m.x + 6 * cos(a), 150, m.y + 6 * sin(a)), float3(0.7, 12, 1.6), a); p.taper = 0.5; }
         p.top = 139;
     } else if (type == M_PYRAMID) { // the corporation
-        if (k < 5) { float w = 36 - 5.6 * k; p = box(float3(m.x, 17 + 34 * k, m.y), float3(w, 16.5, w), 0); p.taper = 0.86; }
-        else if (k < 9) { float2 s = float2(k & 1 ? 1 : -1, k > 6 ? 1 : -1) * 33; p = box(float3(m.x + s.x, 52, m.y + s.y), float3(3.6, 52, 3.6), 0); p.taper = 0.6; p.lat = 2; }
-        else if (k == 9) { p = box(float3(m.x, 180, m.y), float3(9, 10, 9), 0); p.taper = 1.9; }
-        else { p = cyl(float3(m.x, 210, m.y), 1.5, 20, 0.2); p.win = 0; }
+        if (k < 5) { float w = 36 - 5.6 * k; p = box(float3(m.x, 17 + 34 * k, m.y), float3(w, 16.5, w), 0); p.taper = 0.86; dress(k == 0 ? W_CORE : k == 1 ? W_FIN : k == 2 ? W_CRATE : k == 3 ? W_LOUVRE : W_MULLION, k & 1 ? R_BAR : R_GARDEN); }
+        else if (k < 9) { float2 s = float2(k & 1 ? 1 : -1, k > 6 ? 1 : -1) * 33; p = box(float3(m.x + s.x, 52, m.y + s.y), float3(3.6, 52, 3.6), 0); p.taper = 0.6; p.lat = 2; dress(W_PIPE, 0); }
+        else if (k == 9) { p = box(float3(m.x, 180, m.y), float3(9, 10, 9), 0); p.taper = 1.9; dress(W_MULLION, R_HELIPAD); }
+        else if (k == 10) { p = cyl(float3(m.x, 210, m.y), 1.5, 20, 0.2); p.win = 0; }
+        else if (k < 16) { float i = k - 11, w = (36 - 5.6 * i) * 0.86 + 1.4; p = slab(float3(m.x, 33.5 + 34 * i, m.y), float3(w, 0.8, w), 0); }
+        else if (k < 20) { float2 s = float2(k & 1 ? 1 : -1, k > 17 ? 1 : -1) * 33; p = disc(float3(m.x + s.x, 105, m.y + s.y), 4.4, 1.2); }
+        else if (k < 28) { uint i = k - 20; float x = ((i >> 1) - 1.5) * 9; p = slab(float3(m.x + x, 11, m.y + (i & 1 ? 1 : -1) * 37), float3(0.9, 11, 0.9), 0); }        // colonnades
+        else if (k < 30) p = slab(float3(m.x, 22.7, m.y + (k & 1 ? 1 : -1) * 36), float3(17, 0.9, 3), 0);
+        else { uint i = k - 30; p = slab(float3(m.x + (i & 1 ? 1 : -1) * 26, 60 + 34 * (i >> 1), m.y), float3(9, 0.9, 1.6), 0); }      // gantries between tiers
         p.top = 230;
     } else if (type == M_LAUNCH) {
         float3 ls = launchState(cell); float2 o = m + float2(-10, -8); float y = 8 + ls.x;
@@ -213,17 +300,31 @@ Part megaPart(int2 cell, int type, uint k) {
             p.win = 0; if (ls.y < 0.5) p.solid = false;
         }
         else if (k == 5) { p = box(float3(o.x + 15, 50, o.y), float3(4, 50, 4), 0); p.lat = 2; p.win = 0; p.solid = false; }
-        else if (k < 9) { float open = smoothstep(-6, 0, ls.z) * 1.3; p = box(float3(o.x + 8 + 5 * open, 32 + 22 * (k - 6), o.y + 4 * open), float3(4.5, 0.9, 1.1), open); p.win = 0; }
-        else if (k == 9) { p = box(float3(o.x, 4, o.y), float3(19, 4, 17), 0); p.taper = 0.85; p.win = 0; }
+        else if (k < 9) { float open = smoothstep(-6, 0, ls.z) * 1.3; p = slab(float3(o.x + 8 + 5 * open, 32 + 22 * (k - 6), o.y + 4 * open), float3(4.5, 0.9, 1.1), open); }
+        else if (k == 9) { p = slab(float3(o.x, 4, o.y), float3(19, 4, 17), 0); p.taper = 0.85; dress(W_CORE, 0); }
         else if (k < 14) { float2 s = float2(k & 1 ? 1 : -1, k > 11 ? 1 : -1); p = cyl(float3(o.x + s.x * 21, 56, o.y + s.y * 21), 0.9, 56, 0.3); p.win = 0; }
-        else if (k < 18) { p = cyl(float3(m.x - 24 + 13 * (k - 14), 6, m.y + 29), 5.4, 6, 0.9); p.win = 2; }
-        else { p = box(float3(m.x + 24, 40, m.y + 12), float3(10, 40, 12), 0); p.win = 2; }
+        else if (k < 18) { p = cyl(float3(m.x - 24 + 13 * (k - 14), 6, m.y + 29), 5.4, 6, 0.9); p.win = 2; dress(W_PIPE, 0); }
+        else if (k == 18) { p = box(float3(m.x + 24, 40, m.y + 12), float3(10, 40, 12), 0); p.win = 2; dress(W_CORE, R_DISH); }
+        else if (k < 28) p = slab(float3(o.x + 15, 10 + 10.5 * (k - 19), o.y), float3(5.4, 0.4, 5.4), 0);            // service levels
+        else if (k < 30) p = slab(float3(o.x, 9, o.y + (k & 1 ? 12 : -12)), float3(15, 1, 1.8), 0);                      // crawler tracks
+        else if (k == 30) { p = box(float3(m.x + 25, 4, m.y - 20), float3(8, 4, 9), 0); p.taper = 0.8; dress(W_LEDGE, R_DISH); }
+        else if (k == 31) { p = slab(float3(o.x + 15, 103, o.y), float3(1, 3, 1), 0); }
+        else if (k == 32) p = slab(float3(o.x + 9, 105, o.y), float3(13, 0.7, 0.9), 0);                                       // hammerhead crane
+        else p = slab(float3(m.x - 24 + 13 * (k - 33) + 6.5, 9, m.y + 29), float3(3, 0.5, 0.5), 0);
         p.top = 110;
     } else {                        // hyperboloid: a waisted tube spun from straight members
-        float H = 310 + 70 * r.x, w = 29 * sqrt(0.28 + 2.1 * (f - 0.6) * (f - 0.6));
-        p = cyl(float3(m.x, H * f, m.y), w, H / 48, 1); p.lat = 1; p.top = H;
+        H = 310 + 70 * r.x;
+        #define WAIST(g) (29 * sqrt(0.28 + 2.1 * ((g) - 0.6) * ((g) - 0.6)))
+        if (k < 24) { float w0 = WAIST(k / 24.0), w1 = WAIST((k + 1) / 24.0); bool plant = k == 7 || k == 15; p = cyl(float3(m.x, H * f, m.y), w0, H / 48, w1 / w0); p.lat = 1; if (plant) { p.win = 0; dress(W_LOUVRE, 0); } else dress(k % 3 ? W_MULLION : W_LEDGE, 0); }
+        else if (k < 31) { float g = (k - 23) / 8.0; p = disc(float3(m.x, H * g, m.y), WAIST(g) + 1.8, 0.7); }
+        else if (k == 31) { p = disc(float3(m.x, H + 1, m.y), WAIST(1.0) + 3, 1); dress(0, R_HELIPAD); }
+        else if (k == 32) { p = cyl(float3(m.x, H + 24, m.y), 1, 22, 0.1); p.win = 0; }
+        else if (k == 33) { p = cyl(float3(m.x, 4, m.y), 34, 4, 1); dress(W_CRATE, R_POOL); }
+        else if (k < 42) { float a = (k - 34) / 8.0 * TAU; p = slab(float3(m.x + 31 * cos(a), 13, m.y + 31 * sin(a)), float3(3.4, 13, 0.8), a); p.taper = 0.3; }     // root buttresses
+        else { float a = (k - 42) / 8.0 * TAU, w = WAIST(1.0); p = slab(float3(m.x + w * cos(a), H + 8, m.y + w * sin(a)), float3(0.6, 9, 1.4), a); p.taper = 0.4; }
+        p.top = H;
     }
-    p.rnd = float3(r.z, q.y, q.z);
+    p.rnd = p.win == 6 ? cellHash(cell, 400 + k) : float3(r.z, q.y, q.z);
     return p;
 }
 
@@ -398,28 +499,7 @@ struct PartRec { float4 a, b, c, d, e; uint4 f; };
 #define F_FIXED 4u
 #define F_SCREEN 8u
 #define F_SITE 16u
-// Wall and roof types, drawn in detail up close (detail.hlsl) and hinted at from afar (structure.hlsl).
-#define W_NONE 0
-#define W_MULLION 1
-#define W_BALCONY 2
-#define W_FIN 3
-#define W_LEDGE 4
-#define W_PIPE 5
-#define W_STAIR 6
-#define W_BAY 7
-#define W_LOUVRE 8
-#define W_CRATE 9       // brise-soleil
-#define W_CORE 10       // service shafts
-#define W_PLATE 11
-#define R_NONE 0
-#define R_HELIPAD 1
-#define R_FANS 2
-#define R_DISH 3
-#define R_POOL 4
-#define R_SOLAR 5
-#define R_TANK 6
-#define R_BAR 7
-#define R_GARDEN 8
+#define F_RIM 32u         // something stands on this roof: keep to the edges
 uint wallOf(uint f) { return (f >> 16) & 15; }
 uint roofOf(uint f) { return (f >> 20) & 15; }
 // Windows across and up one face. Every building has its own bay width.

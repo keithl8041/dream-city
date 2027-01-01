@@ -21,7 +21,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
         if (mt >= 0) {                                  // landmark machinery, and craft circling them
             energy = 3; float2 mid = blockMid(cell); float3 r0 = cellHash(cell, 50), q0 = cellHash(cell, 51);
             bool floats = mt == M_DIAMOND || mt == M_RING; float an = b.y * TAU;
-            if (b.x < 0.62 && floats) {                 // field column: rings of force climbing from emitter to hull
+            if (b.x < 0.50 && floats) {                 // field column: rings of force climbing from emitter to hull
                 float top = 101, t = a.z; energy = 7;
                 if (e1.x < 0.55) { float j = frac(floor(t * 7) / 7 + scroll(0.08)); float rr = lerp(23, 9, smoothstep(0, 1, j)) ; p = float3(mid.x + rr * cos(an), 9 + (top - 9) * j, mid.y + rr * sin(an)) + ball * 0.3; col = pal[P_EDGE].rgb * 1.5 * smoothstep(0, 0.1, j) * (1 - smoothstep(0.92, 1, j)); }
                 else if (e1.x < 0.75) { float rr = 5 * sqrt(a.y); p = float3(mid.x + rr * cos(an), 8 + (top - 8) * t, mid.y + rr * sin(an)); col = pal[P_COOL].rgb * 0.35; size = 0.4; }
@@ -45,6 +45,20 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
                     if (e1.x < 0.5) { float t = a.z; p = float3(o.x - 5 - 16 * t, 50 - 14 * t + 4 * ball.y * t, o.y + 7 * ball.z * t); col = pal[P_MISTHIGH].rgb * (1 - t) * ls.y * 0.9; size = 1; }
                     else { float j = floor(a.y * 4); float3 f = float3(o.x + (((uint)j & 1) ? 21 : -21), 40, o.y + (j > 1 ? 21 : -21)); p = lerp(f, float3(o.x, 20 + 50 * e1.y, o.y), a.z) + ball * 3 * a.z; col = pal[P_HEAD].rgb * 0.5 * (1 - a.z); size = 0.5; }
                 }
+            } else if (b.x < 0.62 && mt == M_RING) {            // trams running round inside the ring
+                float R = 72 + 18 * r0.x, yw = floor(r0.y * 2) * 1.5707963 + 0.25 * osc(0.06, q0.y * 9), j = floor(a.y * 3), ang = TAU * (j / 3 + scroll(1.0 / 75)) + (a.z - 0.5) * 0.34; float3 o = float3(cos(yw), 0, sin(yw));
+                p = float3(mid.x, 118 + R + 4 * osc(0.1, q0.z * 9), mid.y) + (cos(ang) * o + float3(0, sin(ang), 0)) * (R - 9.5 + 2.2 * (e1.x - 0.5)) + float3(-sin(yw), 0, cos(yw)) * (e1.y < 0.5 ? -1.4 : 1.4);
+                col = frac(a.z * 15) < 0.75 ? pal[P_WARM].rgb * 1.3 : pal[P_EDGE].rgb * 0.5; if (abs(a.z - 0.5) > 0.47) col = pal[P_HEAD].rgb * 4;
+            } else if (b.x < 0.62 && (mt == M_DIAMOND || mt == M_SPHERE || mt == M_ELEVATOR)) {      // craft leaving the hangars and coming home
+                float j = floor(a.y * 8), t = frac(j * 0.377 + scroll(1.0 / 40)), out_ = t < 0.5 ? t * 2 : 2 - t * 2, ease = out_ * out_ * (3 - 2 * out_), ang = j * 0.785 + 1.3 * ease + (t < 0.5 ? 0 : 0.5 * (1 - out_)) + q0.x * 6; float3 d = float3(cos(ang), 0, sin(ang));
+                float y = mt == M_ELEVATOR ? 64 : mt == M_SPHERE ? 228 : 226; p = float3(mid.x, y + 26 * ease * (((uint)j & 1) ? 1 : -0.6), mid.y) + d * lerp(mt == M_ELEVATOR ? 28 : 44, 190, ease);
+                float3 dir = normalize(d + float3(-d.z, 0, d.x) * 0.8) * (t < 0.5 ? 1 : -1); col = vehicle(((uint)j & 3) == 0 ? V_VAN : V_CAR, frac(j * 0.37), e1, ball, dir, cellToView(cell, p), 0, p) * 1.6 * (1 - smoothstep(0.8, 1, ease));
+            } else if (b.x < 0.40 && !floats) {                 // lifts riding the outside of the tower
+                float n = mt == M_PYRAMID ? 5 : mt == M_ARCH ? 10 : mt == M_HELIX ? 9 : mt == M_SPHERE ? 1 : 24, j = floor(a.y * 6), h0 = frac(j * 0.618 + q0.z), t = frac(h0 + scroll(1.0 / 64)), y = smoothstep(0.08, 0.45, t) * (1 - smoothstep(0.55, 0.92, t)) * 0.97 + 0.01;
+                float k = min(floor(y * n), n - 1); uint pi_ = mt == M_SPHERE ? 44 + (uint)j % 4 : mt == M_ARCH || mt == M_HELIX ? (uint)k * 2 + ((uint)j & 1) : (uint)k; Part S = unpackPart(parts[m.first + pi_]);
+                float an2 = (((uint)j >> 1) & 3) * 1.5707963 + 0.785; float3 l = S.round > 0.5 ? float3(cos(an2), 0, sin(an2)) : float3(((uint)j & 2) ? 1 : -1, 0, ((uint)j & 4) ? 0.35 : -0.35); l.y = frac(y * n) * 2 - 1;
+                p = partPoint(S, l) + (S.round > 0.5 ? S.ax * l.x + S.az * l.z : S.ax * l.x) * 1.3 + ball * float3(0.9, 1.6, 0.9); col = lerp(pal[P_WARM].rgb, pal[P_HEAD].rgb, 0.5) * 1.1; energy = 2;
+                if (e1.x < 0.25) { p.y -= 14 * e1.y * sign(0.5 - t); col *= 0.25 * (1 - e1.y) * (abs(t - 0.5) > 0.06 && abs(t - 0.5) < 0.42); }        // the blur it leaves behind
             } else if (b.x < 0.72) {                    // searchlights
                 float j = floor(a.y * 2), sw = osc(0.10 + 0.03 * j, q0.x * 50 + j * 3), az_ = q0.y * TAU + j * 2.4 + 0.9 * osc(0.06, q0.z * 40 + j); float t = sqrt(a.z);
                 float3 d = normalize(float3(cos(az_) * 0.7, 0.9 + 0.35 * sw, sin(az_) * 0.7)), sd = normalize(cross(d, float3(0, 0, 1)));

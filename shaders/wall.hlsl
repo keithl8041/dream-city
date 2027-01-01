@@ -16,10 +16,10 @@ float4 main(float4 sp : SV_Position) : SV_Target {
     P.h.xz *= 1 - 0.4 * swell;
     float3 rel = v - cellToView(cell, P.c), up = cross(P.az, P.ax), l = float3(dot(rel, P.ax), dot(rel, up), dot(rel, P.az));
     float s = max(lerp(1, P.taper, saturate(l.y / P.h.y * 0.5 + 0.5)), 1e-3), H = 2 * P.h.y; float2 hs = P.h.xz * s;
-    float3 nrm; float2 uv; float len; uint face = 0; bool top;
-    if (P.round > 0.5) { float rr = length(l.xz); top = P.h.y - l.y < hs.x * 0.99 - rr; float2 d = l.xz / max(rr, 1e-3); nrm = P.ax * d.x + P.az * d.y; len = TAU * P.h.x; uv.x = atan2(d.y, d.x) / TAU + 0.5; }
+    float3 nrm; float2 uv; float len; uint face = 0; bool top, under = false;
+    if (P.round > 0.5) { float rr = length(l.xz); top = P.h.y - l.y < hs.x * 0.99 - rr; under = P.h.y + l.y < hs.x * 0.99 - rr && dot(v, up) > 0; float2 d = l.xz / max(rr, 1e-3); nrm = P.ax * d.x + P.az * d.y; len = TAU * P.h.x; uv.x = atan2(d.y, d.x) / TAU + 0.5; }
     else {
-        float2 gap = abs(hs - abs(l.xz)); top = abs(P.h.y - l.y) < min(gap.x, gap.y);
+        float2 gap = abs(hs - abs(l.xz)); top = abs(P.h.y - l.y) < min(gap.x, gap.y); under = abs(P.h.y + l.y) < min(gap.x, gap.y);
         if (gap.y < gap.x) { face = l.z > 0 ? 1 : 0; nrm = P.az * (l.z > 0 ? 1 : -1); uv.x = l.x / hs.x; len = 2 * P.h.x; } else { face = l.x > 0 ? 3 : 2; nrm = P.ax * (l.x > 0 ? 1 : -1); uv.x = l.z / hs.y; len = 2 * P.h.z; }
         uv.x = uv.x * 0.5 + 0.5;
     }
@@ -36,7 +36,11 @@ float4 main(float4 sp : SV_Position) : SV_Target {
     float tint = smoothstep(0.35, 0.65, P.rnd.y); bool metal = kind == B_INDUSTRY; if (top) nrm = up;
     float shade = 0.3 + 0.7 * saturate(dot(nrm, float3(-0.62, 0.3, 0.73)) * 0.5 + 0.5), facing = saturate(-dot(nrm, v / away));
     float3 skinCol = lerp(pal[P_MISTHIGH].rgb, paletteEdge(tint), metal ? 0.25 : 0.6), c = 0;
-    if (top) {
+    if (under) {        // soffits: rows of downlights, and the glow of the city below
+        float2 f = frac(l.xz / 4.5) - 0.5; c = skinCol * 0.05 + windowTint(P) * (0.02 + 0.6 * smoothstep(0.16, 0.06, length(f)));
+    } else if (P.win == 6) {
+        bool rib = frac(uv.x * len * 1.6) < 0.35; c = paintOf(P) * shade * (top ? 0.16 : rib ? 0.10 : 0.17);
+    } else if (top) {
         // roofing: seams, stains, a little warm spill
         float2 f = l.xz; float3 h = h3(uint3(int2(floor(f / 1.9)) + 512, at)); float seam = max(abs(frac(f.x / 1.9) - 0.5), abs(frac(f.y / 1.9) - 0.5)) > 0.475;
         c = skinCol * 0.075 * (0.55 + 0.5 * h.x + 0.9 * seam); if (kind == B_HOMES) c = lerp(c, garden(h.y) * 0.06, 0.75);
@@ -49,6 +53,7 @@ float4 main(float4 sp : SV_Position) : SV_Target {
         c = skinCol * shade * shade * 0.085 * (0.55 + 0.45 * uv.y) * relief(wallOf(flags), f, h) * (0.8 + 0.4 * h3(uint3((uint2)(uv * float2(len, H) / float2(1.7, 1.233)), at)).x) * (1 - 0.55 * joint);
         if (P.win == 0) c *= kind == B_LOTS ? 1.3 : 3.5 * (0.6 + 0.4 * (frac(uv.y * H / 4) > 0.06));
         if (P.win == 3) c = accent(P.rnd.z) * signage(uv, len / H, windowKey(cell, pk, face), P.rnd.z) * 0.9;
+        else if (P.win == 5) c = hangarLight(P, uv, len, H) * 0.42;
         else if (screen) { float2 su = float2((uv.x - 0.075) / 0.85, (uv.y - 0.51) / 0.41); c = all(su > 0) && all(su < 1) ? screenLight(P, cell, pk, su, len * 0.85 / (H * 0.41)) * 0.36 : 0; }
         else if (hole) {
             float2 e = (fill * 0.5 - abs(f - 0.5)) * float2(len, H) / cnt; bool frame = min(e.x, e.y) < 0.07 || (fill.x * len / cnt.x > 1.6 && abs(f.x - 0.5) * len / cnt.x < 0.035);

@@ -16,8 +16,12 @@ struct Options {
     double quality = 1.0;
 };
 
+// The landmark in a block, or -1, given the block's distance from the flight path. Mirrors megaType() in common.hlsli.
+int megaAt(int x, int z, uint32_t seed, float clear);
+
 class Renderer {
 public:
+    const Scene* look = nullptr;            // replaces the flight, for inspecting things
     // hwnd may be null for offscreen rendering. Throws std::runtime_error on failure.
     Renderer(HWND hwnd, int w, int h, uint32_t seed, Options opt);
     void frame(double t, double dt, double intro);

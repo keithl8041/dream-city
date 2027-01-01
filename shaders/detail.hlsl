@@ -122,7 +122,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
             else if (sel < 0.9) { q = o + d * R0 * 0.8 * r.x + 0.1 * ball; if (r.x > 0.93) { tone = pal[P_TAIL].rgb; gain = 9; } }
             else { float j = floor(r.x * 3) / 3 * TAU; q = lerp(float3(R0 * 0.5 * cos(j), 0, R0 * 0.5 * sin(j)), o, r.y); }
         } else if (type == R_POOL) {                    // lit water, loungers, lamps
-            float2 pl = hs * float2(0.55, 0.4); bool rim = pk >= 28; if (rim) pl = float2(hs.x * 0.6, hs.y * 0.09); float2 c = rim ? float2(0, hs.y * 0.86) : 0; float2 u = float2(a.z, b.x) * 2 - 1;
+            float2 pl = hs * float2(0.55, 0.4); bool rim = (flags & F_RIM) != 0; if (rim) pl = float2(hs.x * 0.6, hs.y * 0.09); float2 c = rim ? float2(0, hs.y * 0.86) : 0; float2 u = float2(a.z, b.x) * 2 - 1;
             if (sel < 0.6) { q = float3(c.x + u.x * pl.x, 0.4, c.y + u.y * pl.y); float wv = sin(q.x * 2.1 + 3 * osc(0.11, 0) + sin(q.z * 1.7 + 2 * osc(0.17, 1))) ; tone = lerp(float3(0.05, 0.6, 0.8), pal[P_COOL].rgb, 0.3) * (0.5 + 0.9 * wv * wv); gain = 0.9; }
             else if (sel < 0.78) { float2 s = float2(r.x < 0.5 ? -1 : 1, r.y < 0.5 ? -1 : 1); q = float3(c + pl * (r.z < 0.5 ? float2(u.x, s.y) : float2(s.x, u.y)), 0.5).xzy; tone = pal[P_HEAD].rgb; gain = 0.7; }
             else if (sel < 0.93) { float i = (floor(r.x * 7) + 0.5) / 7 * 2 - 1; q = float3(c.x + i * pl.x + ball.x * 0.35, 0.6 + 0.3 * (r.y > 0.7), c.y + (pl.y + 1.6) * (e1.x < 0.5 && !rim ? -1 : 1) * (rim ? -1 : 1) + ball.y * 0.9); tone = warm; gain = 0.6; }
@@ -142,7 +142,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
             else if (sel < 0.9) { float3 hh = h3(uint3((uint)(r.y * 26), asuint(cell.x) + pk, asuint(cell.y))); float2 c = (hh.xy * 2 - 1) * hs * 0.8 + 0.5 * float2(osc(0.05, hh.z * 60), osc(0.04, hh.x * 60)); q = float3(c.x + ball.x * 0.2, 1.7 * e1.x, c.y + ball.y * 0.2); tone = lerp(warm, accent(hh.z), 0.5); gain = 0.7; }
             else { q = float3((e1.x < 0.5 ? -1 : 1) * hs.x * 0.9, 2.6 * r.z, f.y * 0.35); tone = accent(h.y); gain = 1.6; }
         } else {                                        // R_GARDEN: trees, hedges, lit paths
-            float3 tr = h3(uint3((uint)(r.x * 14), asuint(cell.x) + pk * 7u, asuint(cell.y))); bool rim = pk >= 28; float2 c = (tr.xy * 2 - 1) * hs * 0.85; if (rim) c = tr.z < 0.5 ? float2(c.x, (tr.y < 0.5 ? -1 : 1) * hs.y * 0.92) : float2((tr.x < 0.5 ? -1 : 1) * hs.x * 0.92, c.y);
+            float3 tr = h3(uint3((uint)(r.x * 14), asuint(cell.x) + pk * 7u, asuint(cell.y))); bool rim = (flags & F_RIM) != 0; float2 c = (tr.xy * 2 - 1) * hs * 0.85; if (rim) c = tr.z < 0.5 ? float2(c.x, (tr.y < 0.5 ? -1 : 1) * hs.y * 0.92) : float2((tr.x < 0.5 ? -1 : 1) * hs.x * 0.92, c.y);
             float cr = rim ? 0.9 : 1.1 + 1.4 * tr.z; float3 o = normalize(ball + 1e-4);
             if (sel < 0.62) { q = float3(c.x, 1.5 + cr, c.y) + o * cr * (0.75 + 0.25 * r.y); tone = garden(0.3 + 0.7 * saturate(o.y * 0.5 + 0.5)); gain = 1.0; }
             else if (sel < 0.7) { q = float3(c.x, 1.7 * r.y, c.y); gain = 0.4; }

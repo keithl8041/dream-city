@@ -48,14 +48,6 @@ static_assert(sizeof(FrameCB) % 16 == 0);
 void check(HRESULT hr, const char* what) {
     if (FAILED(hr)) { char m[160]; sprintf_s(m, "%s failed (0x%08lX)", what, (unsigned long)hr); throw std::runtime_error(m); }
 }
-// Blocks holding a landmark tower, given their distance from the flight path. Mirrors megaType() in common.hlsli.
-bool megaCell(int x, int z, uint32_t seed, float clear) {
-    U3 v = pcg3((uint32_t)(x >> 2), (uint32_t)(z >> 2), seed + 324679u);
-    if ((x & 3) != (int)(v.x >> 8 & 3) || (z & 3) != (int)(v.y >> 8 & 3) || (v.z >> 8 & 255) >= 225 || (x & 63) == 32 || (x & 63) == 33) return false;
-    uint32_t r = (v.z >> 16) % 100;
-    bool ring = r >= 14 && (r - 14) % 9 == 2;
-    return clear > (ring ? 122.0f : 87.0f);
-}
 bool parkCell(int x, int z, uint32_t seed) { return (pcg3((uint32_t)x, (uint32_t)z, seed + 7919u).z >> 8) / 16777216.0 < 0.045; }
 F4 f4(const V3& v, double w = 0) { return {(float)v.x, (float)v.y, (float)v.z, (float)w}; }
 double wrap(double x, double m) { x = std::fmod(x, m); return x < 0 ? x + m : x; }
@@ -72,6 +64,13 @@ const ShaderDef kShaders[] = {      // keep in step with CMakeLists.txt
     S(wallPS, "wall", "main", "ps_5_0"), S(idPS, "occluder", "IdPS", "ps_5_0"),
     S(reliefVS, "relief", "main", "vs_5_0"), S(reliefCS, "relief", "ListCS", "cs_5_0")};
 constexpr int kShaderCount = (int)std::size(kShaders), kFirstPS = 8;
+}
+
+int megaAt(int x, int z, uint32_t seed, float clear) {
+    U3 v = pcg3((uint32_t)(x >> 2), (uint32_t)(z >> 2), seed + 324679u);
+    if ((x & 3) != (int)(v.x >> 8 & 3) || (z & 3) != (int)(v.y >> 8 & 3) || (v.z >> 8 & 255) >= 225 || (x & 63) == 32 || (x & 63) == 33) return -1;
+    int r = (v.z >> 16) % 100, t = r < 4 ? 7 : r < 14 ? 9 : (r - 14) % 9 < 7 ? (r - 14) % 9 : (r - 14) % 9 == 7 ? 8 : 10;
+    return clear > (t == 2 ? 122.0f : 87.0f) ? t : -1;
 }
 
 Renderer::Renderer(HWND hwnd, int w, int h, uint32_t seed, Options opt)
@@ -215,7 +214,7 @@ void Renderer::buildCells(const Scene& s, int camX, int camZ) {
         for (int dz = -R; dz <= R; dz++) {
             double oz = (camZ + dz) * kPitch;
             Cell c{camX + dx, camZ + dz, {(float)(zLo - oz), (float)(zHi - oz), (float)yLo}, 0};
-            bool mega = megaCell(c.x, c.z, seed_, std::max(0.0f, std::max(c.path[0] - 48, 48 - c.path[1])));
+            bool mega = megaAt(c.x, c.z, seed_, std::max(0.0f, std::max(c.path[0] - 48, 48 - c.path[1]))) >= 0;
             V3 v{(c.x + 0.5) * kPitch - s.pos.x, 0, (c.z + 0.5) * kPitch - s.pos.z};
             double flat = std::hypot(v.x, v.z);
             if (flat > kRange) continue;
@@ -231,8 +230,8 @@ void Renderer::buildCells(const Scene& s, int camX, int camZ) {
             double wt = (mega ? kMegaGain : 1) / (d * d) * (1 - 0.9 * std::clamp((flat - 1500) / 650, 0.0, 1.0));
             total += wt;
             double near_ = std::clamp((kDetailFar + 90 - std::sqrt(dot(v, v))) / (kDetailFar - kDetailNear), 0.0, 1.0);
-            bool built = !mega && (c.x & 63) != 32 && (c.x & 63) != 33 && !parkCell(c.x, c.z, seed_);
-            double dw = built ? near_ / (d * d) : 0; detailTotal += dw;
+            bool built = (c.x & 63) != 32 && (c.x & 63) != 33 && (mega || !parkCell(c.x, c.z, seed_));
+            double dw = built ? (mega ? 3 : 1) * near_ / (d * d) : 0; detailTotal += dw;
             seen_.push_back({flat, wt, dw, c, mega});
         }
     }
@@ -302,7 +301,7 @@ void Renderer::frame(double t, double dt, double intro) {
     for (auto& q : timers_) if (!q.live) { tm = &q; break; }
     if (tm) { ctx_->Begin(tm->dis.Get()); ctx_->End(tm->a.Get()); }
 
-    Scene s = direct(seed_, t);
+    Scene s = look ? *look : direct(seed_, t);
     if (!hasPrev_) { prev_ = s; hasPrev_ = true; }
     int cx = (int)std::floor(s.pos.x / kPitch), cz = (int)std::floor(s.pos.z / kPitch);
     double ox = cx * kPitch, oz = cz * kPitch;

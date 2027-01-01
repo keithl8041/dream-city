@@ -32,6 +32,8 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
             float an = b.y * TAU, rr = sqrt(b.z); p = partPoint(P, float3(cos(an) * rr, 1, sin(an) * rr)); p.y *= 0.55 * e1.y;
             col = garden(e1.y) * 0.9 + pal[P_WARM].rgb * (e1.z > 0.94) * 2.5;
         }
+        else if (P.win == 5) { q = uv01; col = hangarLight(P, uv01, len, H) * 2.6; }
+        else if (P.win == 6) { q = uv01; col = paintOf(P) * shade * 0.7; }
         if (P.win != 4) p = skin(P, q.x * 2 - 1, q.y * 2 - 1, face, nrm);
         if (screen) {
             float2 su = float2(uv01.x, (uv01.y - 0.5) / 0.42);
