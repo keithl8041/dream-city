@@ -8,4 +8,6 @@ $env:FXC_DIR = $sdk.DirectoryName
 $b = Join-Path $PSScriptRoot 'build'
 & $cmake -S $PSScriptRoot -B $b -A x64; if ($LASTEXITCODE) { exit 1 }
 & $cmake --build $b --config $Config; if ($LASTEXITCODE) { exit 1 }
+# Windows starts a .scr with its own arguments, so the developer commands need a plain .exe
+Copy-Item "$b\$Config\DreamCity.scr" "$b\$Config\DreamCity.exe" -Force
 "Built: $b\$Config\DreamCity.scr"

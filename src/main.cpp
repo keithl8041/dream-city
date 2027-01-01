@@ -99,7 +99,7 @@ int run(Mode mode, HWND parent, uint32_t seed, double t0, double seconds, const 
             if (++lost > 3) return 1;
             r.reset(); Sleep(500); r = make();
         }
-        if (mode == Mode::Window && n > title) { char b[160]; sprintf_s(b, "Dream City  seed %u  t %.0f  gpu %.2f ms  q %.2f  %.1fM motes", seed, t, r->gpuMs(), r->quality(), r->motes() / 1e6); SetWindowTextA(hwnd, b); title = n + 0.5; }
+        if (mode == Mode::Window && n > title) { char b[160]; sprintf_s(b, "Dream City  seed %u  t %.0f  height %.0f m  gpu %.2f ms  q %.2f  %.1fM motes", seed, t, direct(seed, t).pos.y, r->gpuMs(), r->quality(), r->motes() / 1e6); SetWindowTextA(hwnd, b); title = n + 0.5; }
         if (mode == Mode::Bench && n - begin > seconds) break;
     }
     if (logPath && !times.empty()) {
@@ -147,6 +147,17 @@ int clearances(wchar_t** a) {
     return 0;
 }
 
+// /lows <seeds> <log.txt>: when each seed's low passes begin
+int lowTimes(wchar_t** a) {
+    FILE* f; if (_wfopen_s(&f, a[3], L"w")) return 1;
+    for (int s = 1; s <= _wtoi(a[2]); s++) {
+        double was = 0; fprintf(f, "%d", s);
+        for (double t = 0; t < 3600; t++) { double low = direct((uint32_t)s, t).low; if (low > 0.95 && was <= 0.95) fprintf(f, " %.0f", t); was = low; }
+        fprintf(f, "\n");
+    }
+    fclose(f); return 0;
+}
+
 int shot(int argc, wchar_t** a) {
     uint32_t seed = (uint32_t)_wtoi(a[2]); double t = _wtof(a[3]);
     int w = argc > 6 ? _wtoi(a[5]) : 3440, h = argc > 6 ? _wtoi(a[6]) : 1440;
@@ -176,6 +187,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         if (m == L"/shot" && argc > 4) return shot(argc, a);
         if (m == L"/seq" && argc > 6) return sequence(a);
+        if (m == L"/lows" && argc > 3) return lowTimes(a);
         if (m == L"/clear" && argc > 4) return clearances(a);
         if (m == L"/bench" && argc > 5) return run(Mode::Bench, nullptr, (uint32_t)_wtoi(a[2]), _wtof(a[3]), _wtof(a[4]), a[5]);
         if (m == L"/w") return run(Mode::Window, nullptr, argc > 2 ? (uint32_t)_wtoi(a[2]) : seed, argc > 3 ? _wtof(a[3]) : 0, 0, nullptr);

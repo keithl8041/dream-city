@@ -29,13 +29,17 @@ const F4 kPalettes[5][8] = {
 };
 }
 
-double swellCentre(uint32_t seed, int k) { return k * kSlot + 135 + 90 * (rnd(seed, 100 + k) - 0.5); }
+double swellCentre(uint32_t seed, int k) {     // the first one waits until the first low pass is over
+    return k == 0 ? 170 + 20 * rnd(seed, 100) : k * kSlot + 135 + 90 * (rnd(seed, 100 + k) - 0.5);
+}
 
 namespace {
 struct Path { double a, b, x0, z0; };
-Path path(uint32_t seed) {
-    return {kTau * rnd(seed, 3), kTau * rnd(seed, 4), std::floor(rnd(seed, 5) * 20000 + 200) * 96, std::floor(rnd(seed, 6) * 20000 + 200) * 96};
+Path startAt(uint32_t seed, uint32_t attempt) {
+    uint32_t n = attempt * 1000;
+    return {kTau * rnd(seed, 3), kTau * rnd(seed, 4), std::floor(rnd(seed, 5 + n) * 20000 + 200) * 96, std::floor(rnd(seed, 6 + n) * 20000 + 200) * 96};
 }
+Path path(uint32_t seed);
 double pathX(const Path& p, double t) { return p.x0 + 20 * t + 90 * std::sin(t * 0.021 + p.a); }     // always forwards along +x
 double highZ(const Path& p, double t) { return p.z0 + 260 * std::sin(t * 0.0083 + p.b) + 70 * std::sin(t * 0.019 + p.a); }
 
@@ -43,6 +47,7 @@ double highZ(const Path& p, double t) { return p.z0 + 260 * std::sin(t * 0.0083 
 struct Pass { double from = 0, to = 0, z = 0; bool on = false; };     // from..to = time spent low, or hopping between two lows
 constexpr double kAlign = 57, kSink = 30, kHold = 12, kLead = 8;       // seconds
 constexpr double kLowY = 92;
+// The sink and climb may overlap the faint beginning and end of a swell, the low stretch never does.
 
 bool riverNear(const Path& p, double t) {
     int a = (int)(pathX(p, t - 45) / 96), b = (int)(pathX(p, t + 45) / 96);
@@ -50,20 +55,20 @@ bool riverNear(const Path& p, double t) {
     return false;
 }
 struct Gap { Pass p[2]; double z = 0; bool on = false; };
-Gap findPasses(uint32_t seed, int k) {      // in the gap before swell k
-    Gap g; Path p = path(seed);
-    double lo = k == 0 ? 20 + kSink : swellCentre(seed, k - 1) + 42 + kSink + kHold, hi = swellCentre(seed, k) - 48 - kSink - kHold, best = 480;
+Gap findPasses(uint32_t seed, int k, const Path& p) {      // in the gap before swell k
+    Gap g;
+    double lo = k == 0 ? 20 + kSink : swellCentre(seed, k - 1) + 20 + kSink + kHold, hi = swellCentre(seed, k) - 25 - kSink - kHold, best = 480;
     for (int two = 1; two >= 0 && !g.on; two--) {
         double gapLen = std::min(hi - lo, 110.0);
         if (two && gapLen < 2 * (kSink + kHold) + 8) continue;
         for (double m = lo; m <= (two ? hi - gapLen : hi); m += 3) {
-            if (riverNear(p, m) || (two && riverNear(p, m + gapLen))) continue;
+            bool river = riverNear(p, m) || (two && riverNear(p, m + gapLen));
             double zb = highZ(p, m); int j0 = (int)std::lround(zb / 480);
             for (int j = j0 - 1; j <= j0 + 1; j++) {
                 double away = std::fabs(j * 480.0 - zb);
                 bool line = (pcg3(0, (uint32_t)(j * 5), seed + 91u * 7919u).x >> 8) / 16777216.0 >= 0.45;      // mirrors lineX()
                 double cost = away + (line ? 150 : 0) + 0.2 * std::fabs(m - (lo + hi) / 2);
-                if (away > 400 || cost >= best) continue;
+                if (away > 400 || cost >= best || (line && river)) continue;     // open boulevards have low bridges, the others tall pylons
                 best = cost; g.on = true; g.z = j * 480.0;
                 g.p[0] = {m - kHold, m + kHold, 0, true};
                 g.p[1] = two ? Pass{m + gapLen - kHold, m + gapLen + kHold, 0, true} : Pass{};
@@ -72,10 +77,18 @@ Gap findPasses(uint32_t seed, int k) {      // in the gap before swell k
     }
     return g;
 }
+Path path(uint32_t seed) {      // begin somewhere that offers an early low pass
+    static thread_local struct { uint32_t seed; bool set = false; Path p; } memo;
+    if (!memo.set || memo.seed != seed) {
+        uint32_t i = 0; while (i < 15 && !findPasses(seed, 0, startAt(seed, i)).on) i++;
+        memo = {seed, true, startAt(seed, i)};
+    }
+    return memo.p;
+}
 const Gap& passes(uint32_t seed, int k) {   // remembers the answer: it is asked for many times a frame
     static thread_local struct { uint32_t seed; int k = -1; Gap g; } memo[8];
     auto& m = memo[k & 7];
-    if (m.k != k || m.seed != seed) m = {seed, k, findPasses(seed, k)};
+    if (m.k != k || m.seed != seed) m = {seed, k, findPasses(seed, k, path(seed))};
     return m.g;
 }
 // low = how far down, across = sideways shift from the high path
