@@ -4,7 +4,7 @@ from PIL import Image
 exe,tag=sys.argv[1],sys.argv[2]; os.makedirs('shots',exist_ok=True)
 def low(offset):     # six seeds, just before or after the bottom of their first low pass
     subprocess.run([exe,'/lows','6',f'shots/lows_{tag}.txt']); return [(int(v[0]),int(v[1])+offset) for v in map(str.split,open(f'shots/lows_{tag}.txt'))]
-jobs=({"a":[(3,40),(7,60),(11,200),(42,250),(29,70),(13,20)],"b":list(zip(range(101,107),range(20,700,115))),"c":list(zip(range(107,113),range(710,1400,115))),"low":low(-4),"climb":low(22)})[sys.argv[3]]
+jobs=({"a":[(3,40),(7,60),(11,200),(42,250),(29,70),(13,20)],"b":list(zip(range(101,107),range(20,700,115))),"c":list(zip(range(107,113),range(710,1400,115))),"low":None,"climb":None})[sys.argv[3]] or low(-4 if sys.argv[3]=="low" else 22)
 os.makedirs(f'shots/seq_{tag}',exist_ok=True); N=200
 fps='40' if sys.argv[3]in("low","climb") else '10'        # close walls move a lot between frames
 ps=[subprocess.Popen([exe,'/seq',str(s),str(t),str(N),fps,f'shots/seq_{tag}/{s}_']) for s,t in jobs]

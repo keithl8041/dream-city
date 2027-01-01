@@ -12,18 +12,24 @@ file(MAKE_DIRECTORY ${GEN})
 set(SHADERS
   "occluderVS|occluder|main|vs_5_0" "fullVS|final|FullVS|vs_5_0"
   "layoutCS|layout|main|cs_5_0" "structureCS|structure|main|cs_5_0" "trafficCS|traffic|main|cs_5_0"
-  "groundCS|ground|main|cs_5_0" "effectsCS|effects|main|cs_5_0"
+  "groundCS|ground|main|cs_5_0" "effectsCS|effects|main|cs_5_0" "detailCS|detail|main|cs_5_0"
   "resolvePS|final|ResolvePS|ps_5_0" "mistPS|mist|main|ps_5_0" "feedbackPS|feedback|main|ps_5_0"
-  "downPS|bloom|DownPS|ps_5_0" "upPS|bloom|UpPS|ps_5_0" "finalPS|final|main|ps_5_0")
+  "downPS|bloom|DownPS|ps_5_0" "upPS|bloom|UpPS|ps_5_0" "finalPS|final|main|ps_5_0"
+  "wallPS|wall|main|ps_5_0" "idPS|occluder|IdPS|ps_5_0"
+  "reliefVS|relief|main|vs_5_0" "reliefCS|relief|ListCS|cs_5_0")
 foreach(S ${SHADERS})
   string(REPLACE "|" ";" P ${S})
   list(GET P 0 N)
   list(GET P 1 F)
   list(GET P 2 EN)
   list(GET P 3 PR)
+  set(DEF)
+  if(EN STREQUAL "ListCS")
+    set(DEF /DLISTING=1)
+  endif()
   add_custom_command(OUTPUT ${GEN}/${N}.h
-    COMMAND ${FXC} /nologo /O3 /T ${PR} /E ${EN} /Vn g_${N} /Fh ${GEN}/${N}.h ${SD}/${F}.hlsl
-    DEPENDS ${SD}/${F}.hlsl ${SD}/common.hlsli ${SD}/splat.hlsli VERBATIM)
+    COMMAND ${FXC} /nologo /O3 ${DEF} /T ${PR} /E ${EN} /Vn g_${N} /Fh ${GEN}/${N}.h ${SD}/${F}.hlsl
+    DEPENDS ${SD}/${F}.hlsl ${SD}/common.hlsli ${SD}/splat.hlsli ${SD}/walls.hlsli VERBATIM)
   list(APPEND HEADERS ${GEN}/${N}.h)
 endforeach()
 

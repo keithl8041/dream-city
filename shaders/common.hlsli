@@ -303,8 +303,16 @@ Part blockPart(int2 cell, int bt, int v, uint k) {
     return p;
 }
 
-// Corporate blocks: four lots, each with a base (tier 0), an upper tier (1) and a crown (2). Empty tiers have h.y = 0.
-struct Lot { float2 c, h; float H, H2, H3; float3 rnd, q; bool site, round; };
+// Corporate blocks: four lots, each a building of up to LOTPARTS joined parts. Empty parts have h.y = 0.
+struct Lot { float2 c, h, full; float H, H2, H3; float3 rnd, q, s; bool site, round, middle; int plan; };     // middle = solid at its centre
+static const uint LOTPARTS = 14;
+#define PLAN_BOX 0
+#define PLAN_L 1
+#define PLAN_H 2
+#define PLAN_CROSS 3
+#define PLAN_T 4
+#define PLAN_GARDEN 5       // a sky garden cut right through
+#define PLAN_STEP 6
 Lot getLot(int2 cell, uint k) {
     Lot L;
     float2 lo = float2(roadHalfX(cell.x), roadHalfZ(cell.y)) + 4;
@@ -313,7 +321,7 @@ Lot getLot(int2 cell, uint k) {
     float2 split = lerp(lo, hi, 0.36 + 0.28 * a.xy), l = lo, h = hi;
     if (k & 1) l.x = split.x + 2; else h.x = split.x - 2;
     if (k & 2) l.y = split.y + 2; else h.y = split.y - 2;
-    L.c = (l + h) * 0.5; L.h = (h - l) * 0.5 * (0.78 + 0.22 * r.xy);
+    L.c = (l + h) * 0.5; L.full = (h - l) * 0.5; L.h = L.full * (0.78 + 0.22 * r.xy); L.s = cellHash(cell, 40 + k);
     L.q = q; L.rnd = cellHash(cell, 30 + k);
     float dens = cellNoise(cell, 3, 2);
     L.H = lerp(11, 78, dens * dens) * (0.45 + 1.1 * r.z);
@@ -323,21 +331,46 @@ Lot getLot(int2 cell, uint k) {
     L.round = !L.site && L.rnd.y < 0.17; if (L.round) L.h = min(L.h.x, L.h.y);
     L.H2 = !L.site && L.H > 32 && q.z > 0.35 ? L.H * (0.18 + 0.3 * q.y) : 0;
     L.H3 = !L.site && L.H > 45 && r.x > 0.45 ? 9 + 26 * r.y : 0;
+    L.plan = L.site || L.round || L.H < 16 || min(L.h.x, L.h.y) < 7 ? PLAN_BOX : L.s.x < 0.20 ? PLAN_BOX : L.s.x < 0.34 ? PLAN_L : L.s.x < 0.47 ? PLAN_H
+           : L.s.x < 0.64 ? PLAN_CROSS : L.s.x < 0.74 ? PLAN_T : L.s.x < 0.88 && L.H > 34 ? PLAN_GARDEN : PLAN_STEP;
+    L.middle = L.plan != PLAN_L && L.plan != PLAN_T;
+    if (!L.middle || L.plan == PLAN_H) { L.H += L.H2 * 0.7; L.H2 = L.H3 = 0; }
     if (off < margin) { float k = min(1, (gPath.z - 40) / (L.H + L.H2 + L.H3)); L.H *= k; L.H2 *= k; L.H3 *= k; }
     return L;
 }
-Part lotPart(Lot L, uint tier) {
-    float yaw = L.q.z > 0.82 ? 0.785 : 0; float2 h2 = L.h * (0.5 + 0.25 * L.q.x) * (yaw > 0 ? 0.8 : 1);
-    float baseTaper = L.rnd.z > 0.8 && L.H > 40 ? 0.72 : 1;
-    Part p;
-    if (tier == 0) { p = box(float3(L.c.x, L.H * 0.5, L.c.y), float3(L.h.x, L.H * 0.5, L.h.y), 0); p.taper = baseTaper; }
-    else if (tier == 1) { p = box(float3(L.c.x, L.H + L.H2 * 0.5, L.c.y), float3(h2.x * baseTaper, L.H2 * 0.5, h2.y * baseTaper), yaw); p.taper = L.rnd.x > 0.6 ? 0.8 : 1; }
-    else {
-        float2 w = (L.H2 > 0 ? h2 * (L.rnd.x > 0.6 ? 0.8 : 1) : L.h) * baseTaper * 0.96; bool blunt = L.rnd.z < 0.45; float hh = blunt ? L.H3 * 0.45 : L.H3;
-        p = box(float3(L.c.x, L.H + L.H2 + hh * 0.5, L.c.y), float3(w.x, hh * 0.5, w.y), L.H2 > 0 ? yaw : 0); p.taper = blunt ? 0.55 : 0.04; p.win = 0;
+// A block standing on y0, placed and sized as fractions of the building's footprint.
+Part wing(Lot L, float2 at, float2 size, float y0, float y1) { return box(float3(L.c.x + at.x * L.h.x, (y0 + y1) * 0.5, L.c.y + at.y * L.h.y), float3(L.h.x * size.x, max(y1 - y0, 0) * 0.5, L.h.y * size.y), 0); }
+Part lotPart(Lot L, uint j) {
+    Part p = box(0, 0, 0); float H = L.H; float2 sg = float2(L.s.y < 0.5 ? -1 : 1, L.s.z < 0.5 ? -1 : 1); bool swap = frac(L.s.y * 7) < 0.5;
+    float yaw = L.q.z > 0.82 ? 0.785 : 0, baseTaper = L.plan == PLAN_BOX && L.rnd.z > 0.8 && H > 40 ? 0.72 : 1;
+    float sit = L.plan == PLAN_CROSS ? 0.8 : L.plan == PLAN_STEP ? 0.66 : 1;       // how much roof there is to build on
+    float2 h2 = L.h * (0.5 + 0.25 * L.q.x) * (yaw > 0 ? 0.8 : 1) * sit, one = 1;
+    if (j < 5) {
+        if (L.plan == PLAN_BOX) { if (j == 0) { p = wing(L, 0, 1, 0, H); p.taper = baseTaper; } }
+        else if (L.plan == PLAN_L) { if (j == 0) p = wing(L, float2(0, -0.54 * sg.y), float2(1, 0.46), 0, H); else if (j == 1) p = wing(L, float2(-0.54 * sg.x, 0), float2(0.46, 1), 0, H * (0.55 + 0.35 * L.s.z)); }
+        else if (L.plan == PLAN_T) { if (j == 0) p = wing(L, float2(0, -0.6 * sg.y), float2(1, 0.4), 0, H); else if (j == 1) p = wing(L, 0, float2(0.38, 1), 0, H * (0.6 + 0.3 * L.s.y)); }
+        else if (L.plan == PLAN_H) { if (j < 2) { float d = j ? 0.64 : -0.64; p = wing(L, swap ? float2(0, d) : float2(d, 0), swap ? float2(1, 0.36) : float2(0.36, 1), 0, H * (j ? 1 : 0.88)); } else if (j == 2) p = wing(L, 0, swap ? float2(0.34, 0.5) : float2(0.5, 0.34), 0, H * 0.94); }
+        else if (L.plan == PLAN_CROSS) { float w = L.s.y < 0.5 ? 0.52 : 0.8; if (j == 0) p = wing(L, 0, float2(1, w), 0, H); else if (j == 1) p = wing(L, 0, float2(w, 1), 0, H * (L.s.z < 0.5 ? 1 : 0.9)); }
+        else if (L.plan == PLAN_STEP) { if (j < 3) p = wing(L, float2(0.14, 0.14) * sg * j * (L.s.y < 0.6), 1 - 0.17 * j, j == 0 ? 0 : H * (0.42 + 0.27 * (j - 1)), H * (j == 0 ? 0.42 : j == 1 ? 0.69 : 1)); }
+        else {                                          // lower half, upper half, and the core and piers that carry it
+            float g = H * (0.42 + 0.25 * L.s.y), gap = 9;
+            if (j == 0) p = wing(L, 0, 1, 0, g); else if (j == 1) p = wing(L, 0, 1, g + gap, H + gap * 0.5); else if (j == 2) { p = wing(L, 0, 0.34, g, g + gap); p.lat = 2; }
+            else { p = wing(L, float2(j == 3 ? 0.9 : -0.9, 0), float2(0.06, 0.8), g, g + gap); p.win = 0; }
+        }
+    } else {
+        float top = H + (L.plan == PLAN_GARDEN ? 4.5 : 0), peak = top + L.H2; float2 up = L.H2 > 0 ? h2 * (L.rnd.x > 0.6 ? 0.8 : 1) : L.h * baseTaper * sit; bool tall = H > 30 && !L.site;
+        if (j == 5) { p = box(float3(L.c.x, top + L.H2 * 0.5, L.c.y), float3(h2.x * baseTaper, L.H2 * 0.5, h2.y * baseTaper), yaw); p.taper = L.rnd.x > 0.6 ? 0.8 : 1; }
+        else if (j == 6) { bool blunt = L.rnd.z < 0.45; float hh = blunt ? L.H3 * 0.45 : L.H3; p = box(float3(L.c.x, peak + hh * 0.5, L.c.y), float3(up.x * 0.96, hh * 0.5, up.y * 0.96), L.H2 > 0 ? yaw : 0); p.taper = blunt ? 0.55 : 0.04; p.win = 0; }
+        else if (j == 7) { if (tall && !L.round && L.q.x > 0.35) p = box(float3(L.c.x, 4 + 3 * L.s.z, L.c.y), float3(L.full.x, 4 + 3 * L.s.z, L.full.y), 0); }       // podium
+        else if (j == 8) { if (tall && !L.round && L.s.y > 0.4) { float2 w = float2(0.34, 0.5) * L.full; p = box(float3(L.c.x + sg.x * (L.full.x - w.x), H * 0.17, L.c.y - sg.y * 0.3 * L.full.y), float3(w.x, H * (0.17 + 0.1 * L.s.z), w.y), 0); p.c.y = p.h.y; } }      // annexe
+        else if (j < 11) { if (tall && !L.round && L.plan != PLAN_L && L.s.z > 0.66) { float d = j == 9 ? 1 : -1, hh = H * 0.3; p = box(float3(L.c.x + d * L.h.x * baseTaper, hh, L.c.y), float3(min(2.6, L.full.x - L.h.x + 1.2), hh, L.h.y * 0.3), 0); p.taper = 0.45; p.win = 0; } }      // buttresses
+        else if (L.H3 <= 0 && !L.site && L.middle) {    // plant rooms and lift overruns
+            float a = j - 11.0; float3 t = frac(L.s * (7 + 5 * a) + a * 0.37); float2 room = up * (L.H2 > 0 && L.rnd.x > 0.6 ? 0.85 : 1);
+            if (t.x > 0.3 && min(room.x, room.y) > 4) { p = box(float3(L.c.x, peak, L.c.y), float3(room.x * (0.12 + 0.16 * t.y), 1.3 + 1.6 * t.z, room.y * (0.12 + 0.16 * t.x)), L.H2 > 0 ? yaw : 0); p.c.xz += p.ax.xz * room.x * 0.55 * (j == 11 ? -1 : 1) + p.az.xz * room.y * 0.55 * (j == 12 ? -1 : 1); p.c.y += p.h.y; p.win = 0; }
+        }
     }
-    if (L.round) p.round = 1;
-    if (L.site) { p.lat = 3; p.win = 0; p.solid = false; } else if (L.H > 42 && tier < 2) p.lat = L.q.y < 0.22 ? 1 : L.q.y < 0.5 ? 2 : 0;
+    if (L.round && (j < 7)) p.round = 1;
+    if (L.site) { p.lat = 3; p.win = 0; p.solid = false; } else if (L.H > 42 && j < 6 && p.lat == 0) p.lat = L.q.y < 0.22 ? 1 : L.q.y < 0.5 ? 2 : 0;
     p.top = L.H + L.H2 + L.H3; p.rnd = L.rnd;
     return p;
 }
@@ -365,10 +398,36 @@ struct PartRec { float4 a, b, c, d, e; uint4 f; };
 #define F_FIXED 4u
 #define F_SCREEN 8u
 #define F_SITE 16u
+// Wall and roof types, drawn in detail up close (detail.hlsl) and hinted at from afar (structure.hlsl).
+#define W_NONE 0
+#define W_MULLION 1
+#define W_BALCONY 2
+#define W_FIN 3
+#define W_LEDGE 4
+#define W_PIPE 5
+#define W_STAIR 6
+#define W_BAY 7
+#define W_LOUVRE 8
+#define W_CRATE 9       // brise-soleil
+#define W_CORE 10       // service shafts
+#define W_PLATE 11
+#define R_NONE 0
+#define R_HELIPAD 1
+#define R_FANS 2
+#define R_DISH 3
+#define R_POOL 4
+#define R_SOLAR 5
+#define R_TANK 6
+#define R_BAR 7
+#define R_GARDEN 8
+uint wallOf(uint f) { return (f >> 16) & 15; }
+uint roofOf(uint f) { return (f >> 20) & 15; }
+// Windows across and up one face. Every building has its own bay width.
+float2 bays(Part P, float len, float H) { return max(1, floor(float2(len / (P.win == 2 ? 5.5 : 2.7 + 2.2 * frac(P.rnd.y * 13)), H / 3.7))); }
 #define K_MEGA 16       // kind = block type, or K_MEGA + landmark type
-PartRec packPart(Part p, uint flags, uint kind, float2 totals, float district) {
+PartRec packPart(Part p, uint flags, uint kind, float4 totals, float district) {
     PartRec r; r.a = float4(p.c, p.taper); r.b = float4(p.h, p.top); r.c = float4(p.ax, totals.x); r.d = float4(p.az, totals.y);
-    r.e = float4(p.rnd, district); r.f = uint4(flags | (p.round > 0.5 ? F_ROUND : 0) | (p.solid ? F_SOLID : 0) | (uint)p.lat << 8 | (uint)p.win << 12, kind, 0, 0); return r;
+    r.e = float4(p.rnd, district); r.f = uint4(flags | (p.round > 0.5 ? F_ROUND : 0) | (p.solid ? F_SOLID : 0) | (uint)p.lat << 8 | (uint)p.win << 12, kind, asuint(totals.z), asuint(totals.w)); return r;
 }
 Part unpackPart(PartRec r) {
     Part p; uint f = r.f.x; p.c = r.a.xyz; p.taper = r.a.w; p.h = r.b.xyz; p.top = r.b.w; p.ax = r.c.xyz; p.az = r.d.xyz; p.rnd = r.e.xyz;

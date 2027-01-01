@@ -37,7 +37,7 @@ private:
     struct Buf { Com<ID3D11Buffer> b; Com<ID3D11ShaderResourceView> srv; Com<ID3D11UnorderedAccessView> uav; UINT cap = 0; };
     struct Job { uint32_t cell, start; float energy; uint32_t pad; };
     struct Cell { int32_t x, z; float path[3]; uint32_t pad; };     // where the flight path crosses it: see common.hlsli
-    enum Kind { Structure, Traffic, Ground, Effects, Kinds };
+    enum Kind { Structure, Traffic, Ground, Effects, Detail, Kinds };
 
     Tex makeTex(int w, int h, DXGI_FORMAT f);
     void makeGpu(Buf& b, UINT stride, UINT count);
@@ -50,17 +50,19 @@ private:
 
     HWND hwnd_; int w_, h_; uint32_t seed_; Options opt_;
     Com<ID3D11Device> dev_; Com<ID3D11DeviceContext> ctx_; Com<IDXGISwapChain3> swap_;
-    Com<ID3D11VertexShader> occVS_, fullVS_;
-    Com<ID3D11ComputeShader> layoutCS_, moteCS_[Kinds];
-    Com<ID3D11PixelShader> resolvePS_, mistPS_, feedbackPS_, downPS_, upPS_, finalPS_;
+    Com<ID3D11VertexShader> occVS_, reliefVS_, fullVS_;
+    Com<ID3D11ComputeShader> layoutCS_, reliefCS_, moteCS_[Kinds];
+    Com<ID3D11PixelShader> resolvePS_, mistPS_, feedbackPS_, downPS_, upPS_, finalPS_, wallPS_, idPS_;
     Com<ID3D11Buffer> cbFrame_, cbPass_;
     Com<ID3D11SamplerState> lin_;
     Com<ID3D11RasterizerState> raster_;
     Com<ID3D11DepthStencilState> dsOn_;
-    Com<ID3D11DepthStencilView> dsv_; Com<ID3D11ShaderResourceView> occSrv_; int ow_, oh_;
-    Buf layerBuf_[3], jobs_[Kinds], cells_, parts_, cdf_, occluders_, args_;
-    Tex layer_[3], mist_, hist_[2], down_[6], up_[5], out_;
-    std::vector<Job> jobList_[Kinds]; std::vector<Cell> cellList_; std::vector<double> weight_; std::vector<char> mega_;
+    Com<ID3D11DepthStencilView> dsv_; Com<ID3D11ShaderResourceView> occSrv_;
+    Com<ID3D11BlendState> add_;
+    Buf layerBuf_[3], jobs_[Kinds], cells_, parts_, cdf_, occluders_, args_, pieces_, pieceArgs_;
+    Tex layer_[3], ids_, mist_, hist_[2], down_[6], up_[5], out_;
+    std::vector<Job> jobList_[Kinds]; std::vector<Cell> cellList_; struct Seen { double flat, weight, detail; Cell c; bool mega; };
+    std::vector<Seen> seen_; std::vector<double> weight_, detail_; UINT nearCells_ = 0; std::vector<char> mega_;
     Scene prev_{}; bool hasPrev_ = false;
     uint32_t frame_ = 0, motes_ = 0;
     struct Timer { Com<ID3D11Query> dis, a, b, m[2]; bool live = false; } timers_[6];

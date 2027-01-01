@@ -17,10 +17,14 @@ float3 prism(uint v, bool rnd) {
     v -= SIDES * 6; bool top = v >= 30; v %= 30; uint t = v / 3, k = v % 3;
     float2 r = rim(k == 0 ? 0 : t + k, rnd); return float3(r.x, top ? 1 : -1, r.y);
 }
-float4 main(uint vid : SV_VertexID, uint iid : SV_InstanceID) : SV_Position {
+struct Out { float4 pos : SV_Position; nointerpolation uint id : ID; };
+uint IdPS(Out i) : SV_Target { return i.id; }
+Out main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     uint at = occluders[iid]; PartRec r = parts[at]; Part p = unpackPart(r);
     if (!(r.f.x & F_FIXED)) p.h.xz *= 1 - 0.4 * swell;      // never vertically: stacked parts must stay joined
     float3 v = bend(cellToView(cells[at / SLOTS].id, partPoint(p, prism(vid, p.round > 0.5))));
     float z = dot(v, camFwd.xyz);
-    return float4(dot(v, camRight.xyz) / camRight.w, dot(v, camUp.xyz) / camUp.w, camFwd.w, z); // reversed infinite Z
+    Out r2; r2.id = at % SLOTS < FIXED ? at + 1 : 0;
+    r2.pos = float4(dot(v, camRight.xyz) / camRight.w, dot(v, camUp.xyz) / camUp.w, camFwd.w, z); // reversed infinite Z
+    return r2;
 }

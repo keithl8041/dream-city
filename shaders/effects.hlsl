@@ -1,12 +1,11 @@
 // Machinery on and around buildings, and everything in the air.
 #include "splat.hlsli"
-// Air traffic gives way to the flight path: crossing craft hop over or under it ...
-float hop(float y, float z, float room) {
-    float need = room * (1 - smoothstep(30, 110, max(0, max(gPath.x - z, z - gPath.y)))), d = y - gPath.z;
-    return gPath.z + (d < 0 ? -1 : 1) * max(abs(d), need);
+// Air traffic stays level and out of the way: a lane crossing the flight path is set, for its whole length, at a height
+// that misses it. lo..hi = the band it wants, room = clearance. Returns how far to shift the band.
+float shiftLane(float lo, float hi, float room) {
+    float y = gPath.z; if (hi < y - room || lo > y + room) return 0;
+    return y - room - hi > 45 - lo ? y - room - hi : y + room - lo;     // below if that is still well off the ground, else above
 }
-// ... and lanes running along it thin out.
-float giveWay(float3 p) { return smoothstep(14, 34, length(float2(max(0, max(gPath.x - p.z, p.z - gPath.y)), p.y - gPath.z))); }
 
 [numthreads(128, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
@@ -53,7 +52,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
             } else {                                    // craft in the pattern
                 float lane = floor(a.y * 5), craft = floor(a.z * 12), sg = ((uint)lane & 1) ? 1 : -1;
                 float ang = TAU * ((craft + 0.35 * sin(craft * 7 + lane)) / 12 + sg * scroll(0.011 + 0.003 * lane)), rr = 62 + 13 * lane;
-                p = float3(48 + rr * cos(ang), 70 + 52 * lane + 6 * sin(ang * 2 + lane), 48 + rr * sin(ang));
+                p = float3(48 + rr * cos(ang), 70 + 52 * lane, 48 + rr * sin(ang));
                 float3 d = float3(-sin(ang), 0, cos(ang)) * sg;
                 col = vehicle(V_CAR, frac(craft * 0.37 + lane * 0.21), e1, ball, d, cellToView(cell, p), 0, p) * 1.5;
             }
@@ -68,8 +67,8 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
             float3 o = float3(L.c.x, 0, L.c.y);
             if (e1.x < 0.45) {                          // glazed skybridges tying neighbours together
                 Lot M = getLot(cell, lot ^ 1u); float y = floor(0.55 * min(L.H, M.H) / 3.7) * 3.7; energy = 0.5;
-                if (y > 22 && L.q.y > 0.35) { float t = a.z; p = float3(lerp(L.c.x, M.c.x, t), y + (e1.y < 0.5 ? 0 : 3), lerp(L.c.y, M.c.y, t) + (e1.z < 0.5 ? -1.6 : 1.6)); col = e1.y > 0.8 ? pal[P_WARM].rgb : paletteEdge(0.4) * 0.8; }
-            } else if (P.top > 70 && P.rnd.x > 0.3) { float mm = b.y; p = float3(o.x, P.top + 18 * mm, o.z) + ball * 0.25; col = paletteEdge(0.5) * 0.25 + (mm > 0.93) * pal[P_TAIL].rgb * (9 + 7 * osc(0.9, P.rnd.z * 30)); energy = 0.6; }
+                if (y > 22 && L.q.y > 0.35 && L.middle && M.middle) { float t = a.z; p = float3(lerp(L.c.x, M.c.x, t), y + (e1.y < 0.5 ? 0 : 3), lerp(L.c.y, M.c.y, t) + (e1.z < 0.5 ? -1.6 : 1.6)); col = e1.y > 0.8 ? pal[P_WARM].rgb : paletteEdge(0.4) * 0.8; }
+            } else if (P.top > 70 && P.rnd.x > 0.3 && L.middle) { float mm = b.y; p = float3(o.x, P.top + 18 * mm, o.z) + ball * 0.25; col = paletteEdge(0.5) * 0.25 + (mm > 0.93) * pal[P_TAIL].rgb * (9 + 7 * osc(0.9, P.rnd.z * 30)); energy = 0.6; }
             else { p = partPoint(P, float3(a.z * 2 - 1, 1, b.y * 2 - 1)); col = paletteEdge(0.5) * 0.3; }
         } else {                                        // steam, flares and greenery from the other districts
             float t = a.z; energy = 1;
@@ -89,18 +88,18 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
         uint li = (uint)(a.y * 4) & 3; bool fwd = frac(a.y * 4) < 0.5; uint ti = li + (fwd ? 4 : 0);
         float s = a.z * 6 - traffic[ti].y; int slot = (axis * 6 + (int)floor(s) - (int)traffic[ti].x) & 4095;
         float3 cr = h3(uint3((uint)slot, asuint(lineNo) * 2u + alongZ, 90u + ti + seed)), lr = h3(uint3(asuint(lineNo), alongZ, seed + 91u));
-        float along = (floor(s) + 0.5 + traffic[ti].y) * 16, off = (fwd ? 1 : -1) * (5 + 3.5 * li) * (alongZ ? -1 : 1), y = (alongZ ? 72 : 112) + 22 * lr.x + 7 * li + 2 * osc(0.2, cr.x * 40);
-        float3 dir = (alongZ ? float3(0, 0, 1) : float3(1, 0, 0)) * (fwd ? 1 : -1); p = alongZ ? float3(off, hop(y, along, 24), along) : float3(along, y, off);
+        float along = (floor(s) + 0.5 + traffic[ti].y) * 16, off = (fwd ? 1 : -1) * (5 + 3.5 * li) * (alongZ ? -1 : 1), y = (alongZ ? 72 : 112) + 22 * lr.x + 7 * li + 0.4 * osc(0.2, cr.x * 40);
+        float3 dir = (alongZ ? float3(0, 0, 1) : float3(1, 0, 0)) * (fwd ? 1 : -1); p = alongZ ? float3(off, y + shiftLane(72 + 22 * lr.x, 94 + 22 * lr.x, 24), along) : float3(along, y, off);
         col = vehicle(cr.z > 0.93 ? V_PATROL : cr.z > 0.8 ? V_VAN : V_CAR, frac(cr.z * 9), e1, ball * 0.8, dir, cellToView(cell, p), 0, p) * (cr.y < 0.3) * 10 * (alongZ ? 1 : giveWay(p)); size = 0.1;
-    } else if (b.x > 0.72 && ((cell.x & 15) == 8 || river)) {
+    } else if (b.x > 0.72 && ((cell.x & 15) == 8 || (cell.x & 63) == 33)) {
         // ---- airships cruising along the avenues and the river, screens aglow ----
         float tr = (cell.x & 31) == 8 ? 1 : -1, rel = ((cell.y & 7) + a.z) / 8 - tr * frac((fmod(signal.z, 8) + signal.w) / 8); int slot = (cell.y >> 3) + (int)floor(rel) - (int)(tr * floor(signal.z / 8));
         float z = (frac(rel) - 0.5) * 8 * PITCH, t = z / 42, rr = 10.5 * sqrt(max(1 - t * t, 0)) * (tr * t < 0 ? 0.85 + 0.15 * (1 - abs(t)) : 1); float3 sr = h3(uint3((uint)(slot & 511), asuint(cell.x >> 1), seed + 95u));
-        bool on = abs(t) < 1 && sr.x < 0.34; float an = b.y * TAU, y = hop(178 + 30 * sr.y, a.z * PITCH - z, 42); float2 c = float2(cos(an), sin(an));
-        p = float3((river ? ((cell.x & 63) == 33 ? 0 : PITCH) : 0) + rr * c.x, y + rr * c.y, a.z * PITCH); col = paletteEdge(0.4) * (0.25 + 1.3 * (frac(an / TAU * 10) < 0.06));
+        bool on = abs(t) < 1 && sr.x < 0.34; float an = b.y * TAU, y = 178 + 30 * sr.y + shiftLane(178, 208, 38); float2 c = float2(cos(an), sin(an));
+        p = float3(rr * c.x, y + rr * c.y, a.z * PITCH); col = paletteEdge(0.4) * (0.25 + 1.3 * (frac(an / TAU * 10) < 0.06));
         if (abs(c.x) > 0.55 && abs(t) < 0.55) col = accent(sr.z) * 3.5 * signage(float2(t * 0.9 * sign(c.x) + 0.5, c.y * 0.6 + 0.5), 3.2, uint3(asuint(cell.x), (uint)slot & 511u, seed), sr.z);
         else if (c.y < -0.97 && abs(t) < 0.25) { p.y -= 2.5; col = pal[P_WARM].rgb * 9; }
-        col *= on * 60;
+        col *= on * (river ? 120 : 60);
     } else {
         // ---- flocks of light spiralling up off a rooftop ----
         float3 f = cellHash(cell, 77);

@@ -1,12 +1,12 @@
 // Shared by everything drawn as motes. Every mote is a pure function of (block, index, seed, time).
 // One thread group = one job = a run of motes belonging to one block.
-#include "common.hlsli"
+#include "walls.hlsli"
 struct Job { uint cell, start; float energy; uint pad; };      // energy = light carried by each mote
 StructuredBuffer<Job> jobs : register(t0);
 Texture2D<float> occ : register(t1);
 StructuredBuffer<Cell> cells : register(t2);
 StructuredBuffer<PartRec> parts : register(t3);
-StructuredBuffer<float2> cdf : register(t4);
+StructuredBuffer<float4> cdf : register(t4);
 RWStructuredBuffer<uint> layer0 : register(u0);     // full res
 RWStructuredBuffer<uint> layer1 : register(u1);     // 1/4
 RWStructuredBuffer<uint> layer2 : register(u2);     // 1/16
@@ -29,7 +29,6 @@ Mote begin(uint group, uint gi, uint salt) {
 #define V_PATROL 5
 int vehicleType(float h) { return h < 0.14 ? V_BIKE : h < 0.66 ? V_CAR : h < 0.79 ? V_VAN : h < 0.87 ? V_BUS : h < 0.96 ? V_TRUCK : V_PATROL; }
 float vehicleLength(int t) { return t == V_BIKE ? 2.2 : t == V_VAN ? 5.6 : t == V_BUS || t == V_TRUCK ? 7.8 : 4.4; }
-float3 accent(float h) { return h < 0.4 ? pal[P_EDGE].rgb : h < 0.7 ? pal[P_COOL].rgb : h < 0.88 ? pal[P_TAIL].rgb : pal[P_EDGE].brg; }
 // Lights of one vehicle. dir = heading, r = randoms. Adds the offset from its centre to p.
 float3 vehicle(int type, float tone, float3 r, float3 ball, float3 dir, float3 view, float brake, inout float3 p) {
     float3 side = float3(-dir.z, 0, dir.x);
@@ -52,24 +51,13 @@ float3 vehicle(int type, float tone, float3 r, float3 ball, float3 dir, float3 v
     p += dir * al * 0.9 + side * (r.y < 0.5 ? -0.95 : 0.95) * (type == V_BIKE ? 0.15 : 1); p.y -= 0.5;      // underglow
     return accent(tone) * (tone > 0.35 ? 0.9 : 0.25);
 }
-float3 paletteEdge(float t) { return lerp(pal[P_EDGE].rgb, pal[P_COOL].rgb, t); }
-float3 garden(float h) { return lerp(pal[P_COOL].rgb * 0.5, float3(0.12, 0.75, 0.28), 0.65) * (0.35 + 0.65 * h); }
+// Lanes running along the path thin out around it.
+float giveWay(float3 p) { return smoothstep(14, 34, length(float2(max(0, max(gPath.x - p.z, p.z - gPath.y)), p.y - gPath.z))); }
 
-// Point on the outside of a part. u, v in -1..1, face 0..3 (ignored on cylinders).
-float3 skin(Part P, float u, float v, uint face, out float3 n) {
-    if (P.round > 0.5) { float a = u * 3.14159265; n = P.ax * cos(a) + P.az * sin(a); return partPoint(P, float3(cos(a), v, sin(a))); }
-    float s = face & 1 ? 1 : -1;
-    if (face < 2) { n = P.az * s; return partPoint(P, float3(u, v, s)); }
-    n = P.ax * s; return partPoint(P, float3(s, v, u));
-}
-// Animated abstract signage: mirrored glyphs over scrolling bars. uv 0..1, returns brightness.
-float signage(float2 uv, float asp, uint3 k, float h) {
-    float ph = scroll(1.0 / 20) + h, page = floor(ph * 2); float wipe = saturate(frac(ph * 2) * 14 - uv.y * 2);
-    float2 g = float2(uv.x * asp, uv.y) * 7; float w = 7 * asp;
-    float2 c = float2(min(g.x, w - g.x), g.y);              // mirror left/right
-    if (uv.y < 0.24) return h3(k + uint3((uint)(g.x * 1.5 + 40 + floor(scroll(1.0 / 12) * 60)), (uint)(uv.y * 16), 9)).x > 0.5 ? 0.7 * wipe : 0.05;
-    bool on = h3(k + uint3((uint)c.x, (uint)c.y, 31 + (uint)page % 2u)).x > 0.52; float2 f = abs(frac(g) - 0.5);
-    return on && max(f.x, f.y) < 0.43 ? wipe : 0.06;
+uint pickPart(uint first, float u, int what) {      // what = column of cdf
+    uint lo = 0, hi = FIXED - 1;
+    while (lo < hi) { uint mid = (lo + hi) >> 1; if (u < cdf[first + mid][what]) hi = mid; else lo = mid + 1; }
+    return lo;
 }
 
 // Add one mote at p (block space). size = extra world-space softness, cond = how gathered its building is.
