@@ -1,0 +1,65 @@
+#pragma once
+#include "director.h"
+#include <windows.h>
+#include <d3d11_1.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <string>
+#include <vector>
+
+template <class T> using Com = Microsoft::WRL::ComPtr<T>;
+
+struct Options {
+    bool debug = false;         // D3D debug layer
+    bool liveShaders = false;   // compile from source, F5 to reload
+    bool autoQuality = true;
+    double quality = 1.0;
+};
+
+class Renderer {
+public:
+    // hwnd may be null for offscreen rendering. Throws std::runtime_error on failure.
+    Renderer(HWND hwnd, int w, int h, uint32_t seed, Options opt);
+    void frame(double t, double dt, double intro);
+    void sync() { ctx_->Flush(); }          // offscreen only
+    bool present();                         // false when the device is lost
+    void savePng(const wchar_t* path);
+    bool reloadShaders(std::string& err);
+    std::string debugMessages();
+    double gpuMs() const { return gpuMs_; }
+    const double* stageMs() const { return stage_; }   // occluders, motes, everything after
+    double quality() const { return q_; }
+    uint32_t motes() const { return motes_; }
+
+private:
+    struct Tex { Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> srv; Com<ID3D11RenderTargetView> rtv; int w = 0, h = 0; };
+    struct Buf { Com<ID3D11Buffer> b; Com<ID3D11ShaderResourceView> srv; Com<ID3D11UnorderedAccessView> uav; UINT cap = 0; };
+    struct Job { int32_t cx, cz; uint32_t start; float invN; float clear, cap; };
+    struct Cell { int32_t x, z; float clear, cap; };     // distance from the flight path, height limit beneath it
+
+    Tex makeTex(int w, int h, DXGI_FORMAT f);
+    void makeDynamic(Buf& b, UINT stride, UINT count);
+    template <class T> void upload(Buf& b, const std::vector<T>& v);
+    void buildCells(const Scene& s, int camX, int camZ);
+    void draw(const Tex& dst, ID3D11PixelShader* ps, std::initializer_list<ID3D11ShaderResourceView*> srvs, int sw = 0, int sh = 0);
+    void pass(int sw, int sh, int dw, int dh);
+    void readTimers();
+
+    HWND hwnd_; int w_, h_; uint32_t seed_; Options opt_;
+    Com<ID3D11Device> dev_; Com<ID3D11DeviceContext> ctx_; Com<IDXGISwapChain3> swap_;
+    Com<ID3D11VertexShader> occVS_, fullVS_;
+    Com<ID3D11ComputeShader> splatCS_;
+    Com<ID3D11PixelShader> resolvePS_, mistPS_, feedbackPS_, downPS_, upPS_, finalPS_;
+    Com<ID3D11Buffer> cbFrame_, cbPass_;
+    Com<ID3D11SamplerState> lin_;
+    Com<ID3D11RasterizerState> raster_;
+    Com<ID3D11DepthStencilState> dsOn_;
+    Com<ID3D11DepthStencilView> dsv_; Com<ID3D11ShaderResourceView> occSrv_; int ow_, oh_;
+    Buf layerBuf_[3], jobs_, cells_;
+    Tex layer_[3], mist_, hist_[2], down_[6], up_[5], out_;
+    std::vector<Job> jobList_; std::vector<Cell> cellList_; std::vector<double> weight_, gain_;
+    Scene prev_{}; bool hasPrev_ = false;
+    uint32_t frame_ = 0, motes_ = 0;
+    struct Timer { Com<ID3D11Query> dis, a, b, m[2]; bool live = false; } timers_[6];
+    double gpuMs_ = 0, q_, stage_[3]{};
+};
