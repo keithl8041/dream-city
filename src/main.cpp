@@ -158,7 +158,7 @@ int lowTimes(wchar_t** a) {
     fclose(f); return 0;
 }
 
-// /look <landmark type> <which> <distance> <height> <out.png> [seed] [angle] [t]: finds a landmark by the flight path and photographs it
+// /look <landmark type, or 100 for a park> <which> <distance> <height> <out.png> [seed] [angle] [t]: finds a landmark by the flight path and photographs it
 int lookAt(int argc, wchar_t** a) {
     int type = _wtoi(a[2]), which = _wtoi(a[3]); double dist = _wtof(a[4]), high = _wtof(a[5]), angle = argc > 8 ? _wtof(a[8]) : 0, t = argc > 9 ? _wtof(a[9]) : 60; uint32_t seed = argc > 7 ? (uint32_t)_wtoi(a[7]) : 1;
     Scene s = direct(seed, t); int x0 = (int)(s.pos.x / 96);
@@ -166,7 +166,8 @@ int lookAt(int argc, wchar_t** a) {
         double z, y; flightPath(seed, (x + 0.5) * 96, z, y);
         for (int zc = (int)(z / 96) - 5; zc <= (int)(z / 96) + 5; zc++) {
             double lo = 1e18, hi = -1e18; for (int i = 0; i <= 4; i++) { double q, h; flightPath(seed, (x + i * 0.25) * 96, q, h); lo = std::min(lo, q); hi = std::max(hi, q); }
-            if (megaAt(x, zc, seed, (float)std::max(0.0, std::max(lo - zc * 96 - 48, 48 - hi + zc * 96))) != type || which-- > 0) continue;
+            int is = megaAt(x, zc, seed, (float)std::max(0.0, std::max(lo - zc * 96 - 48, 48 - hi + zc * 96))); if (is < 0 && parkCell(x, zc, seed) && (x & 62) != 32) is = 100;      // 100 = a park
+            if (is != type || which-- > 0) continue;
             double tx = (x + 0.5) * 96, tz = (zc + 0.5) * 96, ty = argc > 10 ? _wtof(a[10]) : high * 0.8;
             s.pos = {tx - dist * std::cos(angle), high, tz - dist * std::sin(angle)}; V3 f{tx - s.pos.x, ty - high, tz - s.pos.z}; double n = std::sqrt(f.x * f.x + f.y * f.y + f.z * f.z); f = {f.x / n, f.y / n, f.z / n};
             double h = std::hypot(f.x, f.z); s.fwd = f; s.right = {-f.z / h, 0, f.x / h}; s.up = {-f.y * f.x / h, h, -f.y * f.z / h}; s.swell = 0; s.low = high < 130;

@@ -12,7 +12,7 @@ file(MAKE_DIRECTORY ${GEN})
 set(SHADERS
   "occluderVS|occluder|main|vs_5_0" "fullVS|final|FullVS|vs_5_0"
   "layoutCS|layout|main|cs_5_0" "structureCS|structure|main|cs_5_0" "trafficCS|traffic|main|cs_5_0"
-  "groundCS|ground|main|cs_5_0" "effectsCS|effects|main|cs_5_0" "detailCS|detail|main|cs_5_0"
+  "groundCS|ground|main|cs_5_0" "effectsCS|effects|main|cs_5_0" "detailCS|detail|main|cs_5_0" "lifeCS|life|main|cs_5_0"
   "resolvePS|final|ResolvePS|ps_5_0" "mistPS|mist|main|ps_5_0" "feedbackPS|feedback|main|ps_5_0"
   "downPS|bloom|DownPS|ps_5_0" "upPS|bloom|UpPS|ps_5_0" "finalPS|final|main|ps_5_0"
   "wallPS|wall|main|ps_5_0" "idPS|occluder|IdPS|ps_5_0"

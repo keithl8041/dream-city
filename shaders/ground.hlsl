@@ -51,9 +51,20 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
     } else {
         int lz = lineZ(cell.x), lx = lineX(cell.y);
         if (park && a.x < 0.70 / 0.835) {           // park: canopies of light round a pond
-            float3 tr = h3(uint3((uint)(g.x * 22), asuint(cell.x), asuint(cell.y) + seed));
-            p = float3(0, 1, 0); p.xz = 26 + 46 * tr.xy + ball.yz * (3 + 3 * tr.z); p.y = 3 + 7 * b.z;
-            col = lerp(pal[P_MISTHIGH].rgb, pal[P_COOL].rgb, b.z) * 0.24;
+            float2 lo = float2(roadHalfX(cell.x), roadHalfZ(cell.y)) + 3, sz = PITCH - float2(roadHalfX(cell.x + 1), roadHalfZ(cell.y + 1)) - 3 - lo, mid = lo + sz * 0.5; float an = b.y * TAU, s = b.z; const float POND = 17;
+            if (s < 0.60) {                             // trees, kept off the water
+                float3 tr = h3(uint3((uint)(g.x * 30), asuint(cell.x), asuint(cell.y) + seed)), tq = h3(uint3((uint)(g.x * 30), asuint(cell.x), asuint(cell.y) + seed + 1)); float2 c = lo + 2 + (sz - 4) * tr.xy, d = c - mid; float l = max(length(d), 0.5); if (l < POND + 4) c = mid + d / l * (POND + 4 + 5 * tq.y);
+                float rr = 1.8 + 1.7 * tr.z, hh = 2.4 + 1.5 * tq.x; float3 o = normalize(float3(ball.yz, e1.x * 2 - 1) + 1e-4); bool blossom = tq.z > 0.8;
+                if (e1.y < 0.9) { p = float3(c.x, hh + rr, c.y) + o * rr * float3(1, 0.85, 1) * (0.72 + 0.28 * e1.z); float up = saturate(o.y * 0.5 + 0.5); col = (blossom ? lerp(pal[P_EDGE].rgb, float3(1, 0.5, 0.7), 0.6) * (0.2 + 0.6 * up) : garden(up) * 0.75) * 0.33; }
+                else { p = float3(c.x, hh * e1.z, c.y) + ball * 0.12; col = pal[P_WARM].rgb * 0.12; }
+            } else if (s < 0.78) {                      // the pond: slow ripples and broken reflections
+                float q = sqrt(e1.x) * POND, wob = 1 + 0.10 * sin(an * 3 + cell.x) + 0.06 * sin(an * 5); p = float3(mid.x + q * wob * cos(an), 0.3, mid.y + q * wob * sin(an));
+                float rip = sin(length(p.xz - mid - 5) * 1.9 - scroll(0.25) * TAU) + sin(p.x * 0.9 + p.z * 1.3 + 2 * osc(0.2, 1)); col = lerp(pal[P_MISTHIGH].rgb, pal[P_COOL].rgb, 0.6) * (0.10 + 0.5 * pow(saturate(rip * 0.5), 3));
+            } else if (s < 0.84) { float wob = 1 + 0.10 * sin(an * 3 + cell.x) + 0.06 * sin(an * 5), q = (e1.x < 0.5 ? POND : POND + 2.4); p = float3(mid.x + q * wob * cos(an), 0.4, mid.y + q * wob * sin(an)); col = pal[P_EDGE].rgb * 0.45; }     // its edge and the path round it
+            else if (s < 0.90) {                        // lamps along the paths
+                float j = floor(e1.x * 20), side = j < 10 ? 0 : 1; float2 c; if (side == 0) { float t = j / 10 * TAU; c = mid + (POND + 3.6) * 1.05 * float2(cos(t), sin(t)); } else { uint k = (uint)j - 10; float t = 0.25 + 0.5 * ((k >> 2) + 0.5) / 3; float2 e = k & 1 ? float2(1, 1) : float2(-1, -1); c = mid + e * (k & 2 ? float2(1, -1) : 1) * sz * 0.5 * (0.45 + t); }
+                p = float3(c.x, 2.6, c.y) + ball * 0.2; col = pal[P_WARM].rgb * 1.3; if (e1.y < 0.3) { p = float3(c.x, 0.3, c.y) + float3(ball.x, 0, ball.z) * 2.5; col *= 0.2; }
+            } else { p = float3(lo.x + sz.x * a.z, 0.2, lo.y + sz.y * e1.x); col = garden(0.3) * 0.22 * (length(p.xz - mid) > POND + 3); }       // lawn
         } else if (b.x < 0.35 && (lz != L_NONE || lx != L_NONE)) {      // decks, beams, tubes and what holds them up
             bool alongZ = lz != L_NONE && (lx == L_NONE || b.y < 0.5); int kind = alongZ ? lz : lx;
             float w = lineHalf(kind, alongZ), y = lineY(kind, alongZ), al = a.z * PITCH, o = (e1.x < 0.5 ? -1 : 1) * w; bool road = kind == L_FLYOVER;

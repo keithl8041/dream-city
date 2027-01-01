@@ -13,14 +13,27 @@ float3 skin(Part P, float u, float v, uint face, out float3 n) {
     n = P.ax * s; return partPoint(P, float3(s, v, u));
 }
 uint3 detailKey(int2 cell, uint pk, uint face) { return uint3(asuint(cell.x) * 131u + pk * 8u + face, asuint(cell.y), seed + 5000u); }
-// Animated abstract signage: mirrored glyphs over scrolling bars. uv 0..1, returns brightness.
+// One letter of an alphabet nobody can read: a few strokes on a 3x3 lattice. f = 0..1 within its cell, y up.
+float glyph(float2 f, uint id) {
+    uint b = pcg3(uint3(id % 40u, 77, 5)).x >> 7; float2 q = (f - 0.18) / 0.64 * 2; if (any(q < -0.25) || any(q > 2.25)) return 0;
+    float2 n = round(q), c = clamp(floor(q), 0, 1), d = abs(q - n), e = q - c; float on = 0; const float w = 0.17;
+    if (d.y < w && (b >> (uint)(n.y * 2 + c.x) & 1)) on = 1;                                             // across
+    if (d.x < w && (b >> (uint)(6 + n.x * 2 + c.y) & 1)) on = 1;                                         // up
+    if ((b >> (uint)(12 + c.x + 2 * c.y) & 3) == 3 && abs(((uint)(c.x + c.y) & 1 ? 1 - e.y : e.y) - e.x) < w * 1.3) on = 1;      // slanting
+    if ((b >> 17 & 1) && length(q - float2(1, 1)) < 0.3) on = 1;
+    return on;
+}
+// Animated signage. Tall ones spell downwards; wide ones change between a word and a picture over a running ticker.
+// uv 0..1, asp = width / height. Returns brightness.
 float signage(float2 uv, float asp, uint3 k, float h) {
     float ph = (scroll(1.0 / 20) + h) * 2; uint page = (uint)floor(ph) % 2u; float turn = smoothstep(0, 1, saturate(frac(ph) * 5 - uv.y * 1.5));     // pages melt into each other
-    float2 g = float2(uv.x * asp, uv.y) * 7; float w = 7 * asp;
-    float2 c = float2(min(g.x, w - g.x), g.y);              // mirror left/right
-    if (uv.y < 0.24) return h3(k + uint3((uint)(g.x * 1.5 + 40 + scroll(1.0 / 12) * 60), (uint)(uv.y * 16), 9)).x > 0.5 ? 0.7 : 0.05;
-    float on = lerp(h3(k + uint3((uint)c.x, (uint)c.y, 32 - page)).x > 0.52, h3(k + uint3((uint)c.x, (uint)c.y, 31 + page)).x > 0.52, turn); float2 f = abs(frac(g) - 0.5);
-    return max(f.x, f.y) < 0.43 ? lerp(0.06, 1, on) : 0.06;
+    if (asp < 0.6) { float n = max(2, round(0.9 / asp)), i = floor(uv.y * n); return 0.05 + glyph(float2(uv.x, frac(uv.y * n)), pcg3(k + uint3(0, 3, (uint)i)).x >> 9) * (0.8 + 0.2 * osc(0.5, i * 1.3 + h * 9)); }
+    if (uv.y < 0.20) { float x = uv.x * asp / 0.17 + scroll(1.0 / 12) * 24; return uv.y > 0.175 ? 0.5 : 0.05 + 0.85 * glyph(float2(frac(x), uv.y / 0.17), pcg3(k + uint3(0, 9, (uint)x % 24u)).x >> 9) * (((uint)x % 24u) % 6u != 5u); }
+    float2 v = float2(uv.x, (uv.y - 0.22) / 0.78); float w = asp / 0.78, n = max(1, round(w * 1.25)), small = n * 2.5;
+    float word = v.y > 0.4 ? glyph(float2(frac(v.x * n), (v.y - 0.42) / 0.5), pcg3(k + uint3(1, 0, (uint)(v.x * n))).x >> 9) : v.y > 0.12 && v.y < 0.32 ? 0.6 * glyph(float2(frac(v.x * small), (v.y - 0.12) / 0.2), pcg3(k + uint3(2, 0, (uint)(v.x * small))).x >> 9) : 0;
+    float2 g = float2(v.x * w, v.y) * 9, c = float2(min(g.x, 9 * w - g.x), g.y), f = abs(frac(g) - 0.5);      // a mirrored emblem inside a ring
+    float2 o = (v - 0.5) * float2(w, 1) * 2; float ring = abs(length(o) - 0.86) < 0.05, pic = length(o) < 0.74 && max(f.x, f.y) < 0.44 && h3(k + uint3((uint)c.x, (uint)c.y, 31)).x > 0.48;
+    return lerp(0.05, 1, page ? lerp(word, max(ring, pic), turn) : lerp(max(ring, pic), word, turn));
 }
 
 // A soft-edged box: 1 inside, 0 outside, blurred over b metres.

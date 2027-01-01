@@ -12,6 +12,7 @@
 #include "groundCS.h"
 #include "effectsCS.h"
 #include "detailCS.h"
+#include "lifeCS.h"
 #include "fullVS.h"
 #include "resolvePS.h"
 #include "mistPS.h"
@@ -29,9 +30,10 @@ constexpr double kPitch = 96, kWrap = 1800, kNoiseWrap = 96 * 128;
 constexpr double kRange = 2150;         // metres
 constexpr double kMotesPerPixel = 6.0;
 constexpr double kDetailPerPixel = 3.0, kDetailNear = 450, kDetailFar = 850;     // distances as in detail.hlsl
-constexpr double kEnergy = 5200;        // total light per block
+constexpr double kLifePerPixel = 1.6;     // people and small machinery
+constexpr double kEnergy = 4900;        // total light per block
 constexpr double kMegaGain = 5;         // landmark buildings get this many times the motes
-constexpr uint32_t kGroup[5] = {512, 128, 128, 128, 128}, kMaxGroups = 65535;     // motes per job, by kind
+constexpr uint32_t kGroup[6] = {512, 128, 128, 128, 128, 128}, kMaxGroups = 65535;     // motes per job, by kind
 constexpr uint32_t kSlots = 64;         // parts per block
 constexpr double kTargetMs = 6.5;
 constexpr float kNear = 8;
@@ -48,7 +50,6 @@ static_assert(sizeof(FrameCB) % 16 == 0);
 void check(HRESULT hr, const char* what) {
     if (FAILED(hr)) { char m[160]; sprintf_s(m, "%s failed (0x%08lX)", what, (unsigned long)hr); throw std::runtime_error(m); }
 }
-bool parkCell(int x, int z, uint32_t seed) { return (pcg3((uint32_t)x, (uint32_t)z, seed + 7919u).z >> 8) / 16777216.0 < 0.045; }
 F4 f4(const V3& v, double w = 0) { return {(float)v.x, (float)v.y, (float)v.z, (float)w}; }
 double wrap(double x, double m) { x = std::fmod(x, m); return x < 0 ? x + m : x; }
 double dot(const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -58,14 +59,15 @@ struct ShaderDef { const wchar_t* file; const char* entry; const char* profile; 
 const ShaderDef kShaders[] = {      // keep in step with CMakeLists.txt
     S(occluderVS, "occluder", "main", "vs_5_0"), S(fullVS, "final", "FullVS", "vs_5_0"), S(layoutCS, "layout", "main", "cs_5_0"),
     S(structureCS, "structure", "main", "cs_5_0"), S(trafficCS, "traffic", "main", "cs_5_0"), S(groundCS, "ground", "main", "cs_5_0"), S(effectsCS, "effects", "main", "cs_5_0"),
-    S(detailCS, "detail", "main", "cs_5_0"),
+    S(detailCS, "detail", "main", "cs_5_0"), S(lifeCS, "life", "main", "cs_5_0"),
     S(resolvePS, "final", "ResolvePS", "ps_5_0"), S(mistPS, "mist", "main", "ps_5_0"), S(feedbackPS, "feedback", "main", "ps_5_0"),
     S(downPS, "bloom", "DownPS", "ps_5_0"), S(upPS, "bloom", "UpPS", "ps_5_0"), S(finalPS, "final", "main", "ps_5_0"),
     S(wallPS, "wall", "main", "ps_5_0"), S(idPS, "occluder", "IdPS", "ps_5_0"),
     S(reliefVS, "relief", "main", "vs_5_0"), S(reliefCS, "relief", "ListCS", "cs_5_0")};
-constexpr int kShaderCount = (int)std::size(kShaders), kFirstPS = 8;
+constexpr int kShaderCount = (int)std::size(kShaders), kFirstPS = 9;
 }
 
+bool parkCell(int x, int z, uint32_t seed) { return (pcg3((uint32_t)x, (uint32_t)z, seed + 7919u).z >> 8) / 16777216.0 < 0.045; }
 int megaAt(int x, int z, uint32_t seed, float clear) {
     U3 v = pcg3((uint32_t)(x >> 2), (uint32_t)(z >> 2), seed + 324679u);
     if ((x & 3) != (int)(v.x >> 8 & 3) || (z & 3) != (int)(v.y >> 8 & 3) || (v.z >> 8 & 255) >= 225 || (x & 63) == 32 || (x & 63) == 33) return -1;
@@ -204,9 +206,9 @@ template <class T> void Renderer::upload(Buf& b, const std::vector<T>& v) {
 
 // Visible blocks, and how many motes each deserves (proportional to its area on screen).
 void Renderer::buildCells(const Scene& s, int camX, int camZ) {
-    cellList_.clear(); seen_.clear(); weight_.clear(); mega_.clear(); detail_.clear(); for (auto& j : jobList_) j.clear();
+    cellList_.clear(); seen_.clear(); weight_.clear(); mega_.clear(); detail_.clear(); life_.clear(); for (auto& j : jobList_) j.clear();
     double tanV = kTanHalfV, tanH = tanV * w_ / h_;
-    double lenH = std::sqrt(1 + tanH * tanH), lenV = std::sqrt(1 + tanV * tanV), total = 0, detailTotal = 0;
+    double lenH = std::sqrt(1 + tanH * tanH), lenV = std::sqrt(1 + tanV * tanV), total = 0, detailTotal = 0, lifeTotal = 0;
     int R = (int)(kRange / kPitch) + 1;
     for (int dx = -3; dx <= R; dx++) {
         double zLo = 1e18, zHi = -1e18, yLo = 1e18;
@@ -232,14 +234,17 @@ void Renderer::buildCells(const Scene& s, int camX, int camZ) {
             double near_ = std::clamp((kDetailFar + 90 - std::sqrt(dot(v, v))) / (kDetailFar - kDetailNear), 0.0, 1.0);
             bool built = (c.x & 63) != 32 && (c.x & 63) != 33 && (mega || !parkCell(c.x, c.z, seed_));
             double dw = built ? (mega ? 3 : 1) * near_ / (d * d) : 0; detailTotal += dw;
-            seen_.push_back({flat, wt, dw, c, mega});
+            bool park = !mega && parkCell(c.x, c.z, seed_), wet = (c.x & 63) == 32 || (c.x & 63) == 33; double away = std::sqrt(dot(v, v));
+            double lw = wet ? 0 : (park ? 3 : 1) * std::clamp(((park ? 1150 : 760) - away) / 300, 0.0, 1.0) / (d * d); lifeTotal += lw;
+            seen_.push_back({flat, wt, dw, lw, c, mega});
         }
     }
     std::sort(seen_.begin(), seen_.end(), [](const Seen& a, const Seen& b) { return a.flat < b.flat; });
     nearCells_ = 0;
-    for (auto& v : seen_) { cellList_.push_back(v.c); weight_.push_back(v.weight); detail_.push_back(v.detail); mega_.push_back(v.mega); nearCells_ += v.flat < 290 + 70; }
+    for (auto& v : seen_) { cellList_.push_back(v.c); weight_.push_back(v.weight); detail_.push_back(v.detail); life_.push_back(v.life); mega_.push_back(v.mega); nearCells_ += v.flat < 290 + 70; }
     double budget = std::max((double)w_ * h_, 1.5e5) * kMotesPerPixel * q_;
     double detailBudget = std::max((double)w_ * h_, 1.5e5) * kDetailPerPixel * q_;
+    double lifeBudget = std::max((double)w_ * h_, 1.5e5) * kLifePerPixel * q_;
     motes_ = 0;
     // what share of a block's light goes to each kind: buildings, traffic, ground, effects. The shaders rely on these.
     static const double kCity[4] = {.62, .12, .135, .125}, kPark[4] = {0, .12, .835, .045}, kRiver[4] = {0, .12, .855, .025};
@@ -258,6 +263,12 @@ void Renderer::buildCells(const Scene& s, int camX, int camZ) {
             float e = (float)(kEnergy * 0.3 / (g * (double)kGroup[Detail]));
             for (uint32_t n = 0; n < g && jobList_[Detail].size() < kMaxGroups; n++) jobList_[Detail].push_back({(uint32_t)i, n * kGroup[Detail], e, 0});
             motes_ += g * kGroup[Detail];
+        }
+        if (life_[i] > 0) {
+            uint32_t g = std::max(1u, (uint32_t)(lifeBudget * life_[i] / lifeTotal / kGroup[Life] + 0.5));
+            float e = (float)(kEnergy * 0.3 / (g * (double)kGroup[Life]));
+            for (uint32_t n = 0; n < g && jobList_[Life].size() < kMaxGroups; n++) jobList_[Life].push_back({(uint32_t)i, n * kGroup[Life], e, 0});
+            motes_ += g * kGroup[Life];
         }
     }
 }

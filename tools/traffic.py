@@ -46,6 +46,25 @@ def scene(n,u,I,J):      # -> id, x, z, dirx, dirz, length
             (f,r),(hf_,hr)=turn(u if mv else HALF,*w); R=(-F[1],F[0])
             out.append((('t',i,j,(c-m)%4),(i+(c in(0,3)))*P+F[0]*f+R[0]*r,(j+(c<2))*P+F[1]*f+R[1]*r,F[0]*hf_+R[0]*hr,F[1]*hf_+R[1]*hr,5.6))
     return out
+def people(n,u,I,J):     # crossings, as in life.hlsl: x, z of everyone on the road or waiting midway
+    out=[]
+    for i,j in itertools.product(I,J):
+        lo=(rx(i),rz(j)); hi=(P-rx(i+1),P-rz(j+1))
+        for c in range(4):
+            over=c<2; end=c&1; a,b=i+(over and end),j+((not over) and end)
+            if a%64 in(32,33,34) or i%64 in(32,33): continue
+            h=lo[1] if over else lo[0]; side=(hi[0]-1.05 if end else lo[0]+1.05) if over else (hi[1]-1.05 if end else lo[1]+1.05)
+            qs=(1 if end else -1) if over else (-1 if end else 1); go=(n+a+b+(not over))%2==0; wide=h>15
+            for stage in range(2 if wide else 1):
+                for who in(0,.5,1):
+                    if go:
+                        w=h if wide else 2*h; v=max(1.45,w/12.6); t0=1.5 if wide else 3.5 if h>10 else 4.5; d=min(max((u-t0-.9*who)*v,0),w)+(h if stage else 0)
+                    elif stage: d=h
+                    else: continue
+                    z=qs*(h+.35)-qs*(d+.7*min(max(d/h*.5,0),1))
+                    for al in(-.45,.45):
+                        q=(side+al,z) if over else (z,side+al); out.append((i*P+q[0],j*P+q[1],1,0,.5))
+    return out
 def gap(A,B):            # separation of two oriented boxes (negative = overlap)
     best=np.full(len(A),-1e9); d=B[:,:2]-A[:,:2]
     for S in(A,B):
@@ -55,7 +74,7 @@ def gap(A,B):            # separation of two oriented boxes (negative = overlap)
     return best
 worst={}; prev={}; prevv={}; amax=vmax=jump=0; dt=.1
 for name,I,J in[('city',range(3,6),range(4,7)),('avenue x boulevard',range(7,10),range(9,11)),('river bridge',range(31,35),range(4,6))]:
-    prev.clear(); prevv.clear(); mn=(9e9,)
+    prev.clear(); prevv.clear(); mn=(9e9,); foot=(9e9,)
     for n in range(4):
         for u in np.arange(0,HALF-1e-9,dt):
             sc=scene(n,u,I,J); M=np.array([c[1:] for c in sc]); ix,jx=np.triu_indices(len(M),1)
@@ -63,6 +82,13 @@ for name,I,J in[('city',range(3,6),range(4,7)),('avenue x boulevard',range(7,10)
             if len(ix):
                 gp=gap(M[ix],M[jx]); w=gp.argmin()
                 if gp[w]<mn[0]: mn=(round(gp[w],2),n,round(u,1),sc[ix[w]][0],sc[jx[w]][0])
+            W=np.array(people(n,u,I,J))
+            if len(W):
+                a_,b_=np.nonzero(np.hypot(W[:,None,0]-M[None,:,0],W[:,None,1]-M[None,:,1])<7)
+                if len(a_):
+                    d=M[b_,:2]-W[a_,:2]; f=M[b_,2:4]; x=abs((d*f).sum(1))-M[b_,4]/2; y=abs(d[:,0]*-f[:,1]+d[:,1]*f[:,0])-.95
+                    g=np.where((x>0)&(y>0),np.hypot(np.maximum(x,0),np.maximum(y,0)),np.maximum(x,y))-.25; w=g.argmin()
+                    if g[w]<foot[0]: foot=(round(float(g[w]),2),n,round(float(u),1),tuple(np.round(W[a_[w],:2],1)),sc[b_[w]][0])
             for c in sc:
                 x=np.array(c[1:3])
                 if c[0] in prev:
@@ -70,5 +96,5 @@ for name,I,J in[('city',range(3,6),range(4,7)),('avenue x boulevard',range(7,10)
                     if c[0] in prevv: amax=max(amax,np.hypot(*(v-prevv[c[0]]))/dt)
                     prevv[c[0]]=v
                 prev[c[0]]=x
-    print(f'{name}: tightest gap {mn}')
+    print(f'{name}: tightest gap {mn}'); print(f'   people to vehicles: {foot}')
 print(f'top speed {vmax*3.6:.0f} km/h, peak acceleration {amax:.1f} m/s2, largest move per {dt}s {jump:.2f} m')

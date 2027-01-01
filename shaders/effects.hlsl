@@ -71,12 +71,15 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
                 col = vehicle(V_CAR, frac(craft * 0.37 + lane * 0.21), e1, ball, d, cellToView(cell, p), 0, p) * 1.5;
             }
         } else if (lots && L.site && L.H > 0) {         // tower crane over a building site
-            float hgt = L.H + 16, t = a.z, ang = L.rnd.z * TAU + 1.3 * osc(0.05, L.q.x * 30); float3 d = float3(cos(ang), 0, sin(ang)); energy = 0.5;
-            if (e1.x < 0.4) { p = float3(L.c.x, hgt * t, L.c.y) + float3(e1.y < 0.5 ? -0.8 : 0.8, 0, e1.z < 0.5 ? -0.8 : 0.8); }
-            else if (e1.x < 0.8) p = float3(L.c.x, hgt + (e1.y < 0.5 ? 0 : 1.8), L.c.y) + d * lerp(-11, 32, t);
-            else if (e1.x < 0.9) p = lerp(float3(L.c.x, hgt + 9, L.c.y), float3(L.c.x, hgt + 1, L.c.y) + d * (e1.y < 0.5 ? -11 : 28), t);
-            else p = float3(L.c.x, hgt - 22 * t, L.c.y) + d * (17 + 8 * osc(0.11, L.q.y * 20));
-            col = lerp(float3(1, 0.55, 0.1), pal[P_WARM].rgb, 0.4) * 0.9; if (e1.x > 0.795 && e1.x < 0.81) { p = float3(L.c.x, hgt + 9, L.c.y) + ball * 0.5; col = pal[P_TAIL].rgb * (8 + 6 * osc(0.9, L.q.z * 30)); }
+            // one job a minute: lower, hook on, lift, swing round, set down, come back empty
+            float w = frac(scroll(1.0 / 60) + L.q.z), hgt = L.H + 16, t = a.z, over = smoothstep(0.30, 0.52, w) * (1 - smoothstep(0.78, 0.98, w)), ang = L.rnd.z * TAU + 2.2 * over, reach = lerp(25, 13, over); float3 d = float3(cos(ang), 0, sin(ang)); energy = 0.5;
+            float drop = lerp(6, over > 0.5 ? 13 : min(hgt - 5, L.H + 6), smoothstep(0.02, 0.12, w) * (1 - smoothstep(0.18, 0.30, w)) + smoothstep(0.54, 0.62, w) * (1 - smoothstep(0.68, 0.76, w))); bool loaded = w > 0.15 && w < 0.65;
+            if (e1.x < 0.36) { p = float3(L.c.x, hgt * t, L.c.y) + float3(e1.y < 0.5 ? -0.8 : 0.8, 0, e1.z < 0.5 ? -0.8 : 0.8); }
+            else if (e1.x < 0.7) p = float3(L.c.x, hgt + (e1.y < 0.5 ? 0 : 1.8), L.c.y) + d * lerp(-11, 32, t);
+            else if (e1.x < 0.8) p = lerp(float3(L.c.x, hgt + 9, L.c.y), float3(L.c.x, hgt + 1, L.c.y) + d * (e1.y < 0.5 ? -11 : 28), t);
+            else if (e1.x < 0.87) p = float3(L.c.x, hgt - drop * t, L.c.y) + d * reach + ball * 0.08;
+            else { float3 l = e1.y < 0.7 ? sign(ball) * float3(1, 1, 1) : ball; if (e1.y < 0.7) { if (e1.z < 0.5) l.x = ball.x; else l.z = ball.z; } p = float3(L.c.x, hgt - drop - 1, L.c.y) + d * (reach + 2.6 * l.x) + float3(-d.z, 0, d.x) * 1.1 * l.z + float3(0, 0.6 * l.y, 0); if (!loaded) p = float3(L.c.x, hgt - drop, L.c.y) + d * reach + ball * 0.3; }
+            col = lerp(float3(1, 0.55, 0.1), pal[P_WARM].rgb, 0.4) * (e1.x >= 0.87 ? 1.3 : 0.9); if (e1.x > 0.695 && e1.x < 0.71) { p = float3(L.c.x, hgt + 9, L.c.y) + ball * 0.5; col = pal[P_TAIL].rgb * (8 + 6 * osc(0.9, L.q.z * 30)); }
         } else if (lots) {
             float3 o = float3(L.c.x, 0, L.c.y);
             if (e1.x < 0.45) {                          // glazed skybridges tying neighbours together

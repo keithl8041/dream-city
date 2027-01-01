@@ -18,6 +18,7 @@ struct Options {
 
 // The landmark in a block, or -1, given the block's distance from the flight path. Mirrors megaType() in common.hlsli.
 int megaAt(int x, int z, uint32_t seed, float clear);
+bool parkCell(int x, int z, uint32_t seed);
 
 class Renderer {
 public:
@@ -41,7 +42,7 @@ private:
     struct Buf { Com<ID3D11Buffer> b; Com<ID3D11ShaderResourceView> srv; Com<ID3D11UnorderedAccessView> uav; UINT cap = 0; };
     struct Job { uint32_t cell, start; float energy; uint32_t pad; };
     struct Cell { int32_t x, z; float path[3]; uint32_t pad; };     // where the flight path crosses it: see common.hlsli
-    enum Kind { Structure, Traffic, Ground, Effects, Detail, Kinds };
+    enum Kind { Structure, Traffic, Ground, Effects, Detail, Life, Kinds };
 
     Tex makeTex(int w, int h, DXGI_FORMAT f);
     void makeGpu(Buf& b, UINT stride, UINT count);
@@ -65,8 +66,8 @@ private:
     Com<ID3D11BlendState> add_;
     Buf layerBuf_[3], jobs_[Kinds], cells_, parts_, cdf_, occluders_, args_, pieces_, pieceArgs_;
     Tex layer_[3], ids_, mist_, hist_[2], down_[6], up_[5], out_;
-    std::vector<Job> jobList_[Kinds]; std::vector<Cell> cellList_; struct Seen { double flat, weight, detail; Cell c; bool mega; };
-    std::vector<Seen> seen_; std::vector<double> weight_, detail_; UINT nearCells_ = 0; std::vector<char> mega_;
+    std::vector<Job> jobList_[Kinds]; std::vector<Cell> cellList_; struct Seen { double flat, weight, detail, life; Cell c; bool mega; };
+    std::vector<Seen> seen_; std::vector<double> weight_, detail_, life_; UINT nearCells_ = 0; std::vector<char> mega_;
     Scene prev_{}; bool hasPrev_ = false;
     uint32_t frame_ = 0, motes_ = 0;
     struct Timer { Com<ID3D11Query> dis, a, b, m[2]; bool live = false; } timers_[6];
