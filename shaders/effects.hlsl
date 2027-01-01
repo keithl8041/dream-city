@@ -1,0 +1,117 @@
+// Machinery on and around buildings, and everything in the air.
+#include "splat.hlsli"
+// Air traffic gives way to the flight path: crossing craft hop over or under it ...
+float hop(float y, float z, float room) {
+    float need = room * (1 - smoothstep(30, 110, max(0, max(gPath.x - z, z - gPath.y)))), d = y - gPath.z;
+    return gPath.z + (d < 0 ? -1 : 1) * max(abs(d), need);
+}
+// ... and lanes running along it thin out.
+float giveWay(float3 p) { return smoothstep(14, 34, length(float2(max(0, max(gPath.x - p.z, p.z - gPath.y)), p.y - gPath.z))); }
+
+[numthreads(128, 1, 1)]
+void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+    Mote m = begin(gid.x, gi, 12291u);
+    int2 cell = m.cell; float3 a = m.a, b = m.b, g = m.g, ball = m.ball, e1 = m.e1;
+    bool river = isRiver(cell.x); int mt = megaType(cell), bt = blockType(cell), bv = blockVariant(cell);
+    bool park = mt < 0 && !river && bt == B_PARK, lots = mt < 0 && !river && bt == B_LOTS;
+    float3 p = 0, col = 0; float size = 0, cond = 1;
+    if (!river && !park && a.x < 0.64) {
+        uint lot = (uint)(b.x * 4) & 3, pk; Lot L = (Lot)0; float energy = 1; float2 uv01 = float2(a.z, e1.x);
+        if (lots) { L = getLot(cell, lot); pk = lot; } else { uint n = mt >= 0 ? megaParts(mt) : blockParts(bt, bv); pk = min((uint)(a.y * n), n - 1); }
+        PartRec R = parts[m.first + pk]; Part P = unpackPart(R);
+        if (mt >= 0) {                                  // landmark machinery, and craft circling them
+            energy = 3; float2 mid = blockMid(cell); float3 r0 = cellHash(cell, 50), q0 = cellHash(cell, 51);
+            bool floats = mt == M_DIAMOND || mt == M_RING; float an = b.y * TAU;
+            if (b.x < 0.62 && floats) {                 // field column: rings of force climbing from emitter to hull
+                float top = 101, t = a.z; energy = 7;
+                if (e1.x < 0.55) { float j = frac(floor(t * 7) / 7 + scroll(0.08)); float rr = lerp(23, 9, smoothstep(0, 1, j)) ; p = float3(mid.x + rr * cos(an), 9 + (top - 9) * j, mid.y + rr * sin(an)) + ball * 0.3; col = pal[P_EDGE].rgb * 1.5 * smoothstep(0, 0.1, j) * (1 - smoothstep(0.92, 1, j)); }
+                else if (e1.x < 0.75) { float rr = 5 * sqrt(a.y); p = float3(mid.x + rr * cos(an), 8 + (top - 8) * t, mid.y + rr * sin(an)); col = pal[P_COOL].rgb * 0.35; size = 0.4; }
+                else if (e1.x < 0.88) { float j = floor(a.y * 12) / 12 * TAU; p = float3(mid.x + cos(j) * lerp(24, 20, t), 8 * t, mid.y + sin(j) * lerp(24, 20, t)) + ball * 0.3; col = pal[P_EDGE].rgb * 1.6; }    // emitter coils
+                else { float j = floor(a.y * 4) * 1.5707963 + 0.785, sag = 4 * t * (1 - t); p = float3(mid.x + cos(j) * lerp(33, 9, t), lerp(1, top, t) - 9 * sag, mid.y + sin(j) * lerp(33, 9, t)); col = paletteEdge(0.6) * 0.5; }    // tethers
+            } else if (b.x < 0.62 && mt == M_CANTILEVER) {      // stays from the mast to the tip of every block, in balanced pairs
+                uint k = 1 + (uint)(a.y * 10); Part B = unpackPart(parts[m.first + k]); float3 tip = partPoint(B, float3((k & 1) ? 0.9 : 0.9, 1, e1.y < 0.5 ? -0.8 : 0.8));
+                float3 o = float3(tip.x - mid.x, 0, tip.z - mid.y), far_ = tip + normalize(B.c - float3(mid.x, B.c.y, mid.y)) * 4; far_.y = tip.y;
+                p = lerp(far_, float3(mid.x, tip.y + 42, mid.y), a.z); col = paletteEdge(0.3) * 0.8;
+            } else if (b.x < 0.62 && mt == M_ELEVATOR) {        // tether to orbit, climbers riding it
+                float t = a.z * a.z; energy = 34;
+                if (e1.x < 0.6) { p = float3(mid.x, 139 + 1700 * t, mid.y) + ball * 0.5; col = paletteEdge(0.2) * (0.5 + 2.5 * pow(frac(p.y / 420 - scroll(0.14)), 12)); }
+                else { float j = floor(a.y * 5), up = ((uint)j & 1) ? 1 : -1, y = frac(j / 5 + up * scroll(1.0 / 60)); p = float3(mid.x + up * 3.4 + ball.x * 2, 145 + 1600 * y + 5 * ball.y, mid.y + ball.z * 2); col = lerp(pal[P_HEAD].rgb, pal[P_TAIL].rgb, 0.5 - 0.5 * up) * 1.6; }
+            } else if (b.x < 0.62 && mt == M_LAUNCH) {
+                float3 ls = launchState(cell); float2 o = mid + float2(-10, -8); float base = 8 + ls.x; energy = 6;
+                float burn = smoothstep(-1.5, 1.5, ls.z) * (ls.z < 29);
+                if (burn > 0 && e1.x < 0.8) {
+                    if (e1.x < 0.45) { float t = a.z, l = min(base + 4, 95); float rr = (1.5 + 7 * t) * sqrt(a.y); p = float3(o.x + rr * cos(an), base - l * t, o.y + rr * sin(an)); col = lerp(float3(1.0, 0.85, 0.6), float3(1, 0.32, 0.06), t) * 5 * (1 - t) * burn; }
+                    else { float age = a.z * max(ls.z, 0.01), rr = 9 * sqrt(age * 14) * (0.5 + 0.5 * a.y); p = float3(o.x + rr * cos(an), 3 + 16 * b.z * a.y * sqrt(age) * 0.7, o.y + rr * sin(an)); col = lerp(pal[P_MISTHIGH].rgb, float3(1, 0.6, 0.35), 0.35) * burn * 0.9; size = 4; }
+                } else if (ls.z < 0) {                  // venting, floodlights
+                    if (e1.x < 0.5) { float t = a.z; p = float3(o.x - 5 - 16 * t, 50 - 14 * t + 4 * ball.y * t, o.y + 7 * ball.z * t); col = pal[P_MISTHIGH].rgb * (1 - t) * ls.y * 0.9; size = 1; }
+                    else { float j = floor(a.y * 4); float3 f = float3(o.x + (((uint)j & 1) ? 21 : -21), 40, o.y + (j > 1 ? 21 : -21)); p = lerp(f, float3(o.x, 20 + 50 * e1.y, o.y), a.z) + ball * 3 * a.z; col = pal[P_HEAD].rgb * 0.5 * (1 - a.z); size = 0.5; }
+                }
+            } else if (b.x < 0.72) {                    // searchlights
+                float j = floor(a.y * 2), sw = osc(0.10 + 0.03 * j, q0.x * 50 + j * 3), az_ = q0.y * TAU + j * 2.4 + 0.9 * osc(0.06, q0.z * 40 + j); float t = sqrt(a.z);
+                float3 d = normalize(float3(cos(az_) * 0.7, 0.9 + 0.35 * sw, sin(az_) * 0.7)), sd = normalize(cross(d, float3(0, 0, 1)));
+                float l = 420 * t, rr = l * 0.03 * sqrt(e1.y); p = float3(mid.x, P.top, mid.y) + d * l + rr * (cos(an) * sd + sin(an) * cross(sd, d)); col = pal[P_HEAD].rgb * 0.5 * (1 - t) * (1 - t); size = 0.5;
+            } else {                                    // craft in the pattern
+                float lane = floor(a.y * 5), craft = floor(a.z * 12), sg = ((uint)lane & 1) ? 1 : -1;
+                float ang = TAU * ((craft + 0.35 * sin(craft * 7 + lane)) / 12 + sg * scroll(0.011 + 0.003 * lane)), rr = 62 + 13 * lane;
+                p = float3(48 + rr * cos(ang), 70 + 52 * lane + 6 * sin(ang * 2 + lane), 48 + rr * sin(ang));
+                float3 d = float3(-sin(ang), 0, cos(ang)) * sg;
+                col = vehicle(V_CAR, frac(craft * 0.37 + lane * 0.21), e1, ball, d, cellToView(cell, p), 0, p) * 1.5;
+            }
+        } else if (lots && L.site && L.H > 0) {         // tower crane over a building site
+            float hgt = L.H + 16, t = a.z, ang = L.rnd.z * TAU + 1.3 * osc(0.05, L.q.x * 30); float3 d = float3(cos(ang), 0, sin(ang)); energy = 0.5;
+            if (e1.x < 0.4) { p = float3(L.c.x, hgt * t, L.c.y) + float3(e1.y < 0.5 ? -0.8 : 0.8, 0, e1.z < 0.5 ? -0.8 : 0.8); }
+            else if (e1.x < 0.8) p = float3(L.c.x, hgt + (e1.y < 0.5 ? 0 : 1.8), L.c.y) + d * lerp(-11, 32, t);
+            else if (e1.x < 0.9) p = lerp(float3(L.c.x, hgt + 9, L.c.y), float3(L.c.x, hgt + 1, L.c.y) + d * (e1.y < 0.5 ? -11 : 28), t);
+            else p = float3(L.c.x, hgt - 22 * t, L.c.y) + d * (17 + 8 * osc(0.11, L.q.y * 20));
+            col = lerp(float3(1, 0.55, 0.1), pal[P_WARM].rgb, 0.4) * 0.9; if (e1.x > 0.795 && e1.x < 0.81) { p = float3(L.c.x, hgt + 9, L.c.y) + ball * 0.5; col = pal[P_TAIL].rgb * (8 + 6 * osc(0.9, L.q.z * 30)); }
+        } else if (lots) {
+            float3 o = float3(L.c.x, 0, L.c.y);
+            if (e1.x < 0.45) {                          // glazed skybridges tying neighbours together
+                Lot M = getLot(cell, lot ^ 1u); float y = floor(0.55 * min(L.H, M.H) / 3.7) * 3.7; energy = 0.5;
+                if (y > 22 && L.q.y > 0.35) { float t = a.z; p = float3(lerp(L.c.x, M.c.x, t), y + (e1.y < 0.5 ? 0 : 3), lerp(L.c.y, M.c.y, t) + (e1.z < 0.5 ? -1.6 : 1.6)); col = e1.y > 0.8 ? pal[P_WARM].rgb : paletteEdge(0.4) * 0.8; }
+            } else if (P.top > 70 && P.rnd.x > 0.3) { float mm = b.y; p = float3(o.x, P.top + 18 * mm, o.z) + ball * 0.25; col = paletteEdge(0.5) * 0.25 + (mm > 0.93) * pal[P_TAIL].rgb * (9 + 7 * osc(0.9, P.rnd.z * 30)); energy = 0.6; }
+            else { p = partPoint(P, float3(a.z * 2 - 1, 1, b.y * 2 - 1)); col = paletteEdge(0.5) * 0.3; }
+        } else {                                        // steam, flares and greenery from the other districts
+            float t = a.z; energy = 1;
+            if (bt == B_INDUSTRY) {
+                uint k = bv % 3 == 0 && e1.y < 0.6 ? (e1.z < 0.5 ? 3 : 7) : 20 + (uint)(e1.z * 4); P = unpackPart(parts[m.first + k]); float w = P.h.x * P.taper;
+                bool flare = k >= 20 && h3(uint3(asuint(cell.x), asuint(cell.y), k)).x < 0.22; float an = b.y * TAU, rr = sqrt(a.y) * (w + (flare ? 1.5 * t : 15 * t));
+                p = float3(P.c.x + rr * cos(an) + (flare ? 3 : 22) * t * t, P.c.y + P.h.y + (flare ? 11 : k < 20 ? 62 : 34) * t, P.c.z + rr * sin(an) + 4 * t * osc(0.3, t * 9));
+                col = flare ? lerp(float3(1, 0.75, 0.35), float3(1, 0.22, 0.04), t) * 0.9 * (1 - t) : lerp(pal[P_MISTHIGH].rgb, pal[P_WARM].rgb, 0.15) * (1 - t) * (1 - t) * (k < 20 ? 1.6 : 0.5);
+                size = flare ? 0.2 : 1 + 3 * t;
+            } else if (bt == B_HOMES) { p = partPoint(P, float3(uv01.x * 2 - 1, 1, uv01.y * 2 - 1)); p.y += 1.5 * b.x; col = garden(b.x) * 0.8; if (P.round > 0.5) col *= 0.2; }
+            else { float2 c = float2(a.y, floor(a.z * 9) / 9 + 0.05); p = float3(c.x * 70 + 13, 9 + 5 * frac(c.y * 7.7) - 6 * frac(c.x * 4) * (1 - frac(c.x * 4)), c.y * PITCH); col = accent(frac(c.y * 5.3)) * (frac(c.x * 40) < 0.35) * 1.6; energy = 0.5; }     // strings of lanterns
+        }
+        col *= energy * R.e.w; cond = max(condense(), 0.9);
+    } else if (b.x < 0.40 && ((cell.x & 3) == 0 || boulevard(cell.y))) {
+        // ---- sky lanes: craft stacked above the avenues, well clear of the towers ----
+        bool alongZ = (cell.x & 3) == 0 && (!boulevard(cell.y) || b.y < 0.5); int lineNo = alongZ ? cell.x : cell.y, axis = alongZ ? cell.y : cell.x;
+        uint li = (uint)(a.y * 4) & 3; bool fwd = frac(a.y * 4) < 0.5; uint ti = li + (fwd ? 4 : 0);
+        float s = a.z * 6 - traffic[ti].y; int slot = (axis * 6 + (int)floor(s) - (int)traffic[ti].x) & 4095;
+        float3 cr = h3(uint3((uint)slot, asuint(lineNo) * 2u + alongZ, 90u + ti + seed)), lr = h3(uint3(asuint(lineNo), alongZ, seed + 91u));
+        float along = (floor(s) + 0.5 + traffic[ti].y) * 16, off = (fwd ? 1 : -1) * (5 + 3.5 * li) * (alongZ ? -1 : 1), y = (alongZ ? 72 : 112) + 22 * lr.x + 7 * li + 2 * osc(0.2, cr.x * 40);
+        float3 dir = (alongZ ? float3(0, 0, 1) : float3(1, 0, 0)) * (fwd ? 1 : -1); p = alongZ ? float3(off, hop(y, along, 24), along) : float3(along, y, off);
+        col = vehicle(cr.z > 0.93 ? V_PATROL : cr.z > 0.8 ? V_VAN : V_CAR, frac(cr.z * 9), e1, ball * 0.8, dir, cellToView(cell, p), 0, p) * (cr.y < 0.3) * 10 * (alongZ ? 1 : giveWay(p)); size = 0.1;
+    } else if (b.x > 0.72 && ((cell.x & 15) == 8 || river)) {
+        // ---- airships cruising along the avenues and the river, screens aglow ----
+        float tr = (cell.x & 31) == 8 ? 1 : -1, rel = ((cell.y & 7) + a.z) / 8 - tr * frac((fmod(signal.z, 8) + signal.w) / 8); int slot = (cell.y >> 3) + (int)floor(rel) - (int)(tr * floor(signal.z / 8));
+        float z = (frac(rel) - 0.5) * 8 * PITCH, t = z / 42, rr = 10.5 * sqrt(max(1 - t * t, 0)) * (tr * t < 0 ? 0.85 + 0.15 * (1 - abs(t)) : 1); float3 sr = h3(uint3((uint)(slot & 511), asuint(cell.x >> 1), seed + 95u));
+        bool on = abs(t) < 1 && sr.x < 0.34; float an = b.y * TAU, y = hop(178 + 30 * sr.y, a.z * PITCH - z, 42); float2 c = float2(cos(an), sin(an));
+        p = float3((river ? ((cell.x & 63) == 33 ? 0 : PITCH) : 0) + rr * c.x, y + rr * c.y, a.z * PITCH); col = paletteEdge(0.4) * (0.25 + 1.3 * (frac(an / TAU * 10) < 0.06));
+        if (abs(c.x) > 0.55 && abs(t) < 0.55) col = accent(sr.z) * 3.5 * signage(float2(t * 0.9 * sign(c.x) + 0.5, c.y * 0.6 + 0.5), 3.2, uint3(asuint(cell.x), (uint)slot & 511u, seed), sr.z);
+        else if (c.y < -0.97 && abs(t) < 0.25) { p.y -= 2.5; col = pal[P_WARM].rgb * 9; }
+        col *= on * 60;
+    } else {
+        // ---- flocks of light spiralling up off a rooftop ----
+        float3 f = cellHash(cell, 77);
+        float life = frac(scroll(0.022) + f.y);
+        float on = (f.x < 0.14) * smoothstep(0, 0.12, life) * (1 - smoothstep(0.6, 1, life));
+        float strand = g.x, t = saturate(life * 1.3 - strand * 0.3);
+        float ang = f.z * TAU + t * 9 + strand * 5, rad = 8 + 55 * t;
+        p = float3(48 + cos(ang) * rad, 30 + 190 * t, 48 + sin(ang) * rad) + ball * ball * ball * (10 + 60 * t) + 6 * float3(osc(0.21, b.x * 60), osc(0.17, b.y * 60), osc(0.19, b.z * 60));
+        col = lerp(pal[P_HEAD].rgb, pal[P_EDGE].rgb, b.y) * on * 1.6; size = 0.5;
+        // other blocks contribute faint drifting dust instead
+        if (f.x >= 0.14) { p = float3(a.y * 96, 20 + 170 * b.y, a.z * 96) + 12 * float3(osc(0.06, b.z * 50), osc(0.05, g.x * 50), osc(0.07, g.y * 50)); col = pal[P_MISTHIGH].rgb * 0.10; size = 1; }
+    }
+    splat(m, p, col, size, cond);
+}

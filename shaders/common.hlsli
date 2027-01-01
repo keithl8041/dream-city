@@ -10,7 +10,7 @@ cbuffer Frame : register(b0) {
     int2   camCell; uint seed; uint frameId;
     float2 res; float2 worldWrap;   // camCell origin in metres, modulo NOISE_WRAP
     float  swell, dt, intro, focalPx;
-    float  histKeep, hueRate; float2 pad0;
+    float  histKeep, hueRate, lowPass, pad0;    // lowPass = 1 during a low pass between the towers
     float4 pal[8];              // see P_* below
     float4 traffic[8];          // x = whole car slots travelled (mod 4096), y = fraction
     float4 signal;              // x = signal half-cycle number (mod 4096), y = seconds into it, z/w = boat slots
@@ -110,14 +110,17 @@ static const uint NPARTS = 24;
 #define M_PYRAMID 8
 #define M_LAUNCH 9
 #define M_HYPER 10
-// Set per block before asking about its layout: the flight path is kept clear of anything tall.
-static float gClear, gCap;      // metres from the path, height limit beneath it
+// One visible block, and where the flight path crosses it. Set per block before asking about its layout:
+// the path is kept clear of anything tall.
+struct Cell { int2 id; float3 path; uint pad; };    // path = lowest and highest z (from the block's origin), lowest height
+static float3 gPath; static float gClear;           // gClear = metres from the block's middle to the path
+void setPath(Cell c) { gPath = c.path; gClear = max(0, max(c.path.x - 48, 48 - c.path.y)); }
 int megaType(int2 cell) {
     uint3 u = pcg3(uint3(asuint(cell.x >> 2), asuint(cell.y >> 2), seed + 324679u)) >> 8;
     bool on = (uint)(cell.x & 3) == (u.x & 3) && (uint)(cell.y & 3) == (u.y & 3) && (u.z & 255) < 225 && !isRiver(cell.x);
     if (!on) return -1;
     uint r = (u.z >> 8) % 100u;
-    if (gClear <= (r >= 14 && (r - 14) % 9u == 2 ? 130.0 : 95.0)) return -1;     // mirrored by megaCell()
+    if (gClear <= (r >= 14 && (r - 14) % 9u == 2 ? 122.0 : 87.0)) return -1;     // mirrored by megaCell()
     if (r < 4) return M_ELEVATOR;
     if (r < 14) return M_LAUNCH;
     r = (r - 14) % 9u; return r < 7 ? (int)r : r == 7 ? M_PYRAMID : M_HYPER;
@@ -315,11 +318,12 @@ Lot getLot(int2 cell, uint k) {
     float dens = cellNoise(cell, 3, 2);
     L.H = lerp(11, 78, dens * dens) * (0.45 + 1.1 * r.z);
     if (q.x > 0.82 - 0.16 * dens) L.H += 30 + 85 * q.y * (0.35 + dens);
-    L.site = L.H > 30 && L.rnd.y > 0.94;            // under construction
+    float off = max(gPath.x - L.c.y - L.h.y, L.c.y - L.h.y - gPath.y), margin = lerp(14, 70, smoothstep(130, 220, gPath.z));   // from wall to flight path
+    L.site = L.H > 30 && L.rnd.y > 0.94 && off > margin + 35;   // under construction; cranes need room to swing
     L.round = !L.site && L.rnd.y < 0.17; if (L.round) L.h = min(L.h.x, L.h.y);
     L.H2 = !L.site && L.H > 32 && q.z > 0.35 ? L.H * (0.18 + 0.3 * q.y) : 0;
     L.H3 = !L.site && L.H > 45 && r.x > 0.45 ? 9 + 26 * r.y : 0;
-    if (gClear < 125) { float k = min(1, gCap / (L.H + L.H2 + L.H3)); L.H *= k; L.H2 *= k; L.H3 *= k; }
+    if (off < margin) { float k = min(1, (gPath.z - 40) / (L.H + L.H2 + L.H3)); L.H *= k; L.H2 *= k; L.H3 *= k; }
     return L;
 }
 Part lotPart(Lot L, uint tier) {
@@ -352,3 +356,32 @@ float3 cellToView(int2 cell, float3 local) {    // camera-relative position
 }
 float hash12(float2 p) { float3 q = frac(p.xyx * 0.1031); q += dot(q, q.yzx + 33.33); return frac((q.x + q.y) * q.z); }
 float ign(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
+
+// ---- parts as laid out on the GPU once per frame by layout.hlsl ----
+static const uint SLOTS = 64, FIXED = 60;       // per block; the last four are ground and decks, which only occlude
+struct PartRec { float4 a, b, c, d, e; uint4 f; };
+#define F_ROUND 1u
+#define F_SOLID 2u
+#define F_FIXED 4u
+#define F_SCREEN 8u
+#define F_SITE 16u
+#define K_MEGA 16       // kind = block type, or K_MEGA + landmark type
+PartRec packPart(Part p, uint flags, uint kind, float2 totals, float district) {
+    PartRec r; r.a = float4(p.c, p.taper); r.b = float4(p.h, p.top); r.c = float4(p.ax, totals.x); r.d = float4(p.az, totals.y);
+    r.e = float4(p.rnd, district); r.f = uint4(flags | (p.round > 0.5 ? F_ROUND : 0) | (p.solid ? F_SOLID : 0) | (uint)p.lat << 8 | (uint)p.win << 12, kind, 0, 0); return r;
+}
+Part unpackPart(PartRec r) {
+    Part p; uint f = r.f.x; p.c = r.a.xyz; p.taper = r.a.w; p.h = r.b.xyz; p.top = r.b.w; p.ax = r.c.xyz; p.az = r.d.xyz; p.rnd = r.e.xyz;
+    p.round = f & F_ROUND ? 1 : 0; p.solid = (f & F_SOLID) != 0; p.lat = (f >> 8) & 15; p.win = (f >> 12) & 15; return p;
+}
+// How much there is to draw on a part: wall area, and metres of outline and of exposed structure.
+float partLen(Part P, float pick, out float H) {
+    H = 2 * P.h.y; return P.round > 0.5 ? TAU * P.h.x : 2 * (pick < 0.5 ? P.h.x : P.h.z);
+}
+float outlineLen(Part P, bool under) { float H = 2 * P.h.y; return (P.round > 0.5 ? 0.0 : 4.0) * H + (P.round > 0.5 ? TAU * P.h.x : 4 * (P.h.x + P.h.z)) * (under ? 2 : 1); }
+float latticeLen(Part P, float len) {           // len = width of one face
+    float H = 2 * P.h.y, faces = P.round > 0.5 ? 1 : 4;
+    if (P.lat == 1) { float nn = max(3, round(len / 9)), m = max(1, round(H / (len / nn) / 1.6)); return nn * 2 * sqrt(H * H + len * len * m * m / (nn * nn)) * faces; }
+    if (P.lat == 2) return max(1, round(H / len)) * len * 3.8 * faces;
+    return (max(2, round(len / 6)) * H + max(2, round(H / 5)) * len) * faces;
+}

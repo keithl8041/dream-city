@@ -6,7 +6,11 @@
 #include <cmath>
 #include <stdexcept>
 #include "occluderVS.h"
-#include "splatCS.h"
+#include "layoutCS.h"
+#include "structureCS.h"
+#include "trafficCS.h"
+#include "groundCS.h"
+#include "effectsCS.h"
 #include "fullVS.h"
 #include "resolvePS.h"
 #include "mistPS.h"
@@ -20,16 +24,17 @@ constexpr double kPitch = 96, kWrap = 1800, kNoiseWrap = 96 * 128;
 constexpr double kRange = 2150;         // metres
 constexpr double kMotesPerPixel = 6.0;
 constexpr double kEnergy = 5200;        // total light per block
-constexpr double kMegaGain = 5;         // landmark blocks get this many times the motes
-constexpr uint32_t kGroup = 512, kMaxGroups = 65535;
-constexpr double kTargetMs = 5.0;
+constexpr double kMegaGain = 5;         // landmark buildings get this many times the motes
+constexpr uint32_t kGroup[4] = {512, 128, 128, 128}, kMaxGroups = 65535;     // motes per job, by kind
+constexpr uint32_t kSlots = 64;         // parts per block
+constexpr double kTargetMs = 6.5;
 constexpr float kNear = 8;
 
 struct FrameCB {
     F4 right, up, fwd, pos, pRight, pUp, pFwd, pPos;
     int32_t camCell[2]; uint32_t seed, frame;
     float res[2], wrap[2];
-    float swell, dt, intro, focal, keep, hue, pad[2];
+    float swell, dt, intro, focal, keep, hue, low, pad;
     F4 pal[8], traffic[8], signal, trains[8];
 };
 static_assert(sizeof(FrameCB) % 16 == 0);
@@ -39,17 +44,13 @@ void check(HRESULT hr, const char* what) {
 }
 // Blocks holding a landmark tower, given their distance from the flight path. Mirrors megaType() in common.hlsli.
 bool megaCell(int x, int z, uint32_t seed, float clear) {
-    uint32_t a = (uint32_t)(x >> 2), b = (uint32_t)(z >> 2), c = seed + 324679u;
-    auto lcg = [](uint32_t& v) { v = v * 1664525u + 1013904223u; };
-    lcg(a); lcg(b); lcg(c);
-    a += b * c; b += c * a; c += a * b;
-    a ^= a >> 16; b ^= b >> 16; c ^= c >> 16;
-    a += b * c; b += c * a; c += a * b;
-    if ((x & 3) != (int)(a >> 8 & 3) || (z & 3) != (int)(b >> 8 & 3) || (c >> 8 & 255) >= 225 || (x & 63) == 32 || (x & 63) == 33) return false;
-    uint32_t r = (c >> 16) % 100;
+    U3 v = pcg3((uint32_t)(x >> 2), (uint32_t)(z >> 2), seed + 324679u);
+    if ((x & 3) != (int)(v.x >> 8 & 3) || (z & 3) != (int)(v.y >> 8 & 3) || (v.z >> 8 & 255) >= 225 || (x & 63) == 32 || (x & 63) == 33) return false;
+    uint32_t r = (v.z >> 16) % 100;
     bool ring = r >= 14 && (r - 14) % 9 == 2;
-    return clear > (ring ? 130.0f : 95.0f);
+    return clear > (ring ? 122.0f : 87.0f);
 }
+bool parkCell(int x, int z, uint32_t seed) { return (pcg3((uint32_t)x, (uint32_t)z, seed + 7919u).z >> 8) / 16777216.0 < 0.045; }
 F4 f4(const V3& v, double w = 0) { return {(float)v.x, (float)v.y, (float)v.z, (float)w}; }
 double wrap(double x, double m) { x = std::fmod(x, m); return x < 0 ? x + m : x; }
 double dot(const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -57,9 +58,11 @@ double dot(const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z;
 struct ShaderDef { const wchar_t* file; const char* entry; const char* profile; const BYTE* code; size_t size; };
 #define S(n, f, e, p) {L##f ".hlsl", e, p, g_##n, sizeof(g_##n)}
 const ShaderDef kShaders[] = {      // keep in step with CMakeLists.txt
-    S(occluderVS, "occluder", "main", "vs_5_0"), S(splatCS, "splat", "main", "cs_5_0"), S(fullVS, "final", "FullVS", "vs_5_0"),
+    S(occluderVS, "occluder", "main", "vs_5_0"), S(fullVS, "final", "FullVS", "vs_5_0"), S(layoutCS, "layout", "main", "cs_5_0"),
+    S(structureCS, "structure", "main", "cs_5_0"), S(trafficCS, "traffic", "main", "cs_5_0"), S(groundCS, "ground", "main", "cs_5_0"), S(effectsCS, "effects", "main", "cs_5_0"),
     S(resolvePS, "final", "ResolvePS", "ps_5_0"), S(mistPS, "mist", "main", "ps_5_0"), S(feedbackPS, "feedback", "main", "ps_5_0"),
     S(downPS, "bloom", "DownPS", "ps_5_0"), S(upPS, "bloom", "UpPS", "ps_5_0"), S(finalPS, "final", "main", "ps_5_0")};
+constexpr int kShaderCount = (int)std::size(kShaders), kFirstPS = 7;
 }
 
 Renderer::Renderer(HWND hwnd, int w, int h, uint32_t seed, Options opt)
@@ -115,8 +118,12 @@ Renderer::Renderer(HWND hwnd, int w, int h, uint32_t seed, Options opt)
     D3D11_BUFFER_DESC cb{sizeof(FrameCB), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     check(dev_->CreateBuffer(&cb, nullptr, &cbFrame_), "cbuffer");
     cb.ByteWidth = 16; check(dev_->CreateBuffer(&cb, nullptr, &cbPass_), "cbuffer");
-    makeDynamic(jobs_, sizeof(Job), 16384);
-    makeDynamic(cells_, sizeof(Cell), 2048);
+    for (auto& j : jobs_) makeDynamic(j, sizeof(Job), 16384);
+    makeDynamic(cells_, sizeof(Cell), 1024);
+    D3D11_BUFFER_DESC ad4{16, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, 0};
+    check(dev_->CreateBuffer(&ad4, nullptr, &args_.b), "args");
+    D3D11_UNORDERED_ACCESS_VIEW_DESC au{}; au.Format = DXGI_FORMAT_R32_UINT; au.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; au.Buffer.NumElements = 4;
+    check(dev_->CreateUnorderedAccessView(args_.b.Get(), &au, &args_.uav), "args uav");
     for (auto& t : timers_) {
         D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}; check(dev_->CreateQuery(&q, &t.dis), "query");
         q.Query = D3D11_QUERY_TIMESTAMP; check(dev_->CreateQuery(&q, &t.a), "query"); check(dev_->CreateQuery(&q, &t.b), "query");
@@ -127,8 +134,8 @@ Renderer::Renderer(HWND hwnd, int w, int h, uint32_t seed, Options opt)
 }
 
 bool Renderer::reloadShaders(std::string& err) {
-    Com<ID3DBlob> blobs[9]; const void* code[9]; size_t size[9];
-    for (int i = 0; i < 9; i++) {
+    Com<ID3DBlob> blobs[kShaderCount]; const void* code[kShaderCount]; size_t size[kShaderCount];
+    for (int i = 0; i < kShaderCount; i++) {
         code[i] = kShaders[i].code; size[i] = kShaders[i].size;
         if (!opt_.liveShaders) continue;
         // developer mode only, so the compiler is not a dependency of the real screensaver
@@ -141,10 +148,11 @@ bool Renderer::reloadShaders(std::string& err) {
         code[i] = blobs[i]->GetBufferPointer(); size[i] = blobs[i]->GetBufferSize();
     }
     check(dev_->CreateVertexShader(code[0], size[0], nullptr, occVS_.ReleaseAndGetAddressOf()), "VS");
-    check(dev_->CreateComputeShader(code[1], size[1], nullptr, splatCS_.ReleaseAndGetAddressOf()), "CS");
-    check(dev_->CreateVertexShader(code[2], size[2], nullptr, fullVS_.ReleaseAndGetAddressOf()), "VS");
+    check(dev_->CreateVertexShader(code[1], size[1], nullptr, fullVS_.ReleaseAndGetAddressOf()), "VS");
+    check(dev_->CreateComputeShader(code[2], size[2], nullptr, layoutCS_.ReleaseAndGetAddressOf()), "CS");
+    for (int i = 0; i < Kinds; i++) check(dev_->CreateComputeShader(code[i + 3], size[i + 3], nullptr, moteCS_[i].ReleaseAndGetAddressOf()), "CS");
     Com<ID3D11PixelShader>* ps[] = {&resolvePS_, &mistPS_, &feedbackPS_, &downPS_, &upPS_, &finalPS_};
-    for (int i = 0; i < 6; i++) check(dev_->CreatePixelShader(code[i + 3], size[i + 3], nullptr, ps[i]->ReleaseAndGetAddressOf()), "PS");
+    for (int i = 0; i < 6; i++) check(dev_->CreatePixelShader(code[i + kFirstPS], size[i + kFirstPS], nullptr, ps[i]->ReleaseAndGetAddressOf()), "PS");
     return true;
 }
 
@@ -156,6 +164,13 @@ Renderer::Tex Renderer::makeTex(int w, int h, DXGI_FORMAT f) {
     check(dev_->CreateRenderTargetView(r.t.Get(), nullptr, &r.rtv), "rtv");
     const float z[4]{}; ctx_->ClearRenderTargetView(r.rtv.Get(), z);
     return r;
+}
+void Renderer::makeGpu(Buf& b, UINT stride, UINT count) {
+    b = {}; b.cap = count;
+    D3D11_BUFFER_DESC d{stride * count, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, stride};
+    check(dev_->CreateBuffer(&d, nullptr, &b.b), "buffer");
+    check(dev_->CreateShaderResourceView(b.b.Get(), nullptr, &b.srv), "buffer srv");
+    check(dev_->CreateUnorderedAccessView(b.b.Get(), nullptr, &b.uav), "buffer uav");
 }
 void Renderer::makeDynamic(Buf& b, UINT stride, UINT count) {
     b = {}; b.cap = count;
@@ -172,15 +187,17 @@ template <class T> void Renderer::upload(Buf& b, const std::vector<T>& v) {
 
 // Visible blocks, and how many motes each deserves (proportional to its area on screen).
 void Renderer::buildCells(const Scene& s, int camX, int camZ) {
-    cellList_.clear(); weight_.clear(); gain_.clear(); jobList_.clear();
+    cellList_.clear(); weight_.clear(); mega_.clear(); for (auto& j : jobList_) j.clear();
     double tanV = kTanHalfV, tanH = tanV * w_ / h_;
     double lenH = std::sqrt(1 + tanH * tanH), lenV = std::sqrt(1 + tanV * tanV), total = 0;
     int R = (int)(kRange / kPitch) + 1;
     for (int dx = -3; dx <= R; dx++) {
-        double pathZ, pathY; flightPath(seed_, (camX + dx + 0.5) * kPitch, pathZ, pathY);
+        double zLo = 1e18, zHi = -1e18, yLo = 1e18;
+        for (int i = 0; i <= 4; i++) { double z, y; flightPath(seed_, (camX + dx + i * 0.25) * kPitch, z, y); zLo = std::min(zLo, z); zHi = std::max(zHi, z); yLo = std::min(yLo, y); }
         for (int dz = -R; dz <= R; dz++) {
-            Cell c{camX + dx, camZ + dz, (float)std::fabs((camZ + dz + 0.5) * kPitch - pathZ), (float)pathY - 40};
-            bool mega = megaCell(c.x, c.z, seed_, c.clear);
+            double oz = (camZ + dz) * kPitch;
+            Cell c{camX + dx, camZ + dz, {(float)(zLo - oz), (float)(zHi - oz), (float)yLo}, 0};
+            bool mega = megaCell(c.x, c.z, seed_, std::max(0.0f, std::max(c.path[0] - 48, 48 - c.path[1])));
             V3 v{(c.x + 0.5) * kPitch - s.pos.x, 0, (c.z + 0.5) * kPitch - s.pos.z};
             double flat = std::hypot(v.x, v.z);
             if (flat > kRange) continue;
@@ -192,18 +209,26 @@ void Renderer::buildCells(const Scene& s, int camX, int camZ) {
             }
             if (!seen) continue;
             v.y = (mega ? 200 : 75) - s.pos.y;
-            double d = std::max(std::sqrt(dot(v, v)), 130.0), gain = mega ? kMegaGain : 1;
-            double wt = gain / (d * d) * (1 - 0.9 * std::clamp((flat - 1500) / 650, 0.0, 1.0));
-            cellList_.push_back(c); gain_.push_back(gain); weight_.push_back(wt); total += wt;
+            double d = std::max(std::sqrt(dot(v, v)), 130 - 60 * s.low);
+            double wt = (mega ? kMegaGain : 1) / (d * d) * (1 - 0.9 * std::clamp((flat - 1500) / 650, 0.0, 1.0));
+            cellList_.push_back(c); mega_.push_back(mega); weight_.push_back(wt); total += wt;
         }
     }
-    double budget = std::min(std::max((double)w_ * h_, 1.5e5) * kMotesPerPixel * q_, (kMaxGroups - 4096.0) * kGroup);
+    double budget = std::max((double)w_ * h_, 1.5e5) * kMotesPerPixel * q_;
+    motes_ = 0;
+    // what share of a block's light goes to each kind: buildings, traffic, ground, effects. The shaders rely on these.
+    static const double kCity[4] = {.62, .12, .135, .125}, kPark[4] = {0, .12, .835, .045}, kRiver[4] = {0, .12, .855, .025};
     for (size_t i = 0; i < cellList_.size(); i++) {
-        uint32_t g = std::max(1u, (uint32_t)(budget * weight_[i] / total / kGroup + 0.5));
-        float e = (float)(kEnergy * gain_[i] / (g * (double)kGroup));
-        for (uint32_t k = 0; k < g && jobList_.size() < kMaxGroups; k++) jobList_.push_back({cellList_[i].x, cellList_[i].z, k * kGroup, e, cellList_[i].clear, cellList_[i].cap});
+        const Cell& c = cellList_[i]; bool river = (c.x & 63) == 32 || (c.x & 63) == 33;
+        const double* share = river ? kRiver : !mega_[i] && parkCell(c.x, c.z, seed_) ? kPark : kCity;
+        for (int k = 0; k < Kinds; k++) {
+            if (share[k] == 0) continue;
+            uint32_t g = std::max(1u, (uint32_t)(budget * weight_[i] * share[k] / total / kGroup[k] + 0.5));
+            float e = (float)(kEnergy * share[k] / (g * (double)kGroup[k]));
+            for (uint32_t n = 0; n < g && jobList_[k].size() < kMaxGroups; n++) jobList_[k].push_back({(uint32_t)i, n * kGroup[k], e, 0});
+            motes_ += g * kGroup[k];
+        }
     }
-    motes_ = (uint32_t)jobList_.size() * kGroup;
 }
 
 void Renderer::pass(int sw, int sh, int dw, int dh) {
@@ -250,7 +275,10 @@ void Renderer::frame(double t, double dt, double intro) {
     int cx = (int)std::floor(s.pos.x / kPitch), cz = (int)std::floor(s.pos.z / kPitch);
     double ox = cx * kPitch, oz = cz * kPitch;
     buildCells(s, cx, cz);
-    upload(jobs_, jobList_); upload(cells_, cellList_);
+    for (int i = 0; i < Kinds; i++) upload(jobs_[i], jobList_[i]);
+    upload(cells_, cellList_);
+    UINT slotsNeeded = (UINT)cellList_.size() * kSlots;
+    if (slotsNeeded > parts_.cap) { UINT n = std::max(slotsNeeded * 5 / 4, 768 * kSlots); makeGpu(parts_, 96, n); makeGpu(cdf_, 8, n); makeGpu(occluders_, 4, n); }
 
     FrameCB c{};
     double tanV = kTanHalfV, tanH = tanV * w_ / h_;
@@ -264,7 +292,7 @@ void Renderer::frame(double t, double dt, double intro) {
     c.swell = (float)s.swell; c.dt = (float)dt; c.intro = (float)intro; c.focal = (float)(h_ * 0.5 / tanV);
     // how long trails linger, as a time constant so it looks the same at any frame rate
     double tau = 0.045 * std::pow(0.7 / 0.045, s.swell);
-    c.keep = (float)std::exp(-dt / tau); c.hue = (float)s.hueRate;
+    c.keep = (float)std::exp(-dt / tau); c.hue = (float)s.hueRate; c.low = (float)s.low;
     for (int i = 0; i < 8; i++) {
         c.pal[i] = s.pal[i];
         static const double kSpeed[4] = {24, 21, 18, 16};    // m/s
@@ -274,7 +302,7 @@ void Renderer::frame(double t, double dt, double intro) {
     auto slots = [&](double metresPerSec, double slot, float& whole, float& part) {
         double x = wrap(metresPerSec * t / slot, 4096), w = std::floor(x); whole = (float)w; part = (float)(x - w);
     };
-    double half = t / 18;       // HALF in splat.hlsl
+    double half = t / 18;       // HALF in traffic.hlsl
     c.signal.x = (float)wrap(std::floor(half), 4096); c.signal.y = (float)((half - std::floor(half)) * 18);
     slots(4, 96, c.signal.z, c.signal.w);
     static const double kTrain[8] = {10, 16, 22, 30, 55, 85, 120, 160};     // m/s; each track runs at one of these
@@ -287,15 +315,23 @@ void Renderer::frame(double t, double dt, double intro) {
     ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx_->RSSetState(raster_.Get());
 
-    // 1. occluders
-    ID3D11ShaderResourceView* none[8]{};
-    ctx_->PSSetShaderResources(0, 8, none);
+    // 1. lay out the visible blocks, then draw what is solid into a depth buffer
+    ID3D11ShaderResourceView* none[8]{}; ID3D11UnorderedAccessView* noUav[4]{};
+    ctx_->PSSetShaderResources(0, 8, none); ctx_->VSSetShaderResources(0, 3, none);
+    const UINT args0[4] = {132, 0, 0, 0}; ctx_->UpdateSubresource(args_.b.Get(), 0, nullptr, args0, 0, 0);
+    ID3D11UnorderedAccessView* lay[4] = {parts_.uav.Get(), cdf_.uav.Get(), occluders_.uav.Get(), args_.uav.Get()};
+    ctx_->CSSetShader(layoutCS_.Get(), nullptr, 0); ctx_->CSSetShaderResources(0, 1, cells_.srv.GetAddressOf());
+    ctx_->CSSetUnorderedAccessViews(0, 4, lay, nullptr);
+    ctx_->Dispatch((UINT)cellList_.size(), 1, 1);
+    ctx_->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
+
     ctx_->ClearDepthStencilView(dsv_.Get(), D3D11_CLEAR_DEPTH, 0, 0);
     ctx_->OMSetRenderTargets(0, nullptr, dsv_.Get()); ctx_->OMSetDepthStencilState(dsOn_.Get(), 0);
     D3D11_VIEWPORT vp{0, 0, (float)ow_, (float)oh_, 0, 1}; ctx_->RSSetViewports(1, &vp);
     ctx_->VSSetShader(occVS_.Get(), nullptr, 0); ctx_->PSSetShader(nullptr, nullptr, 0);
-    ctx_->VSSetShaderResources(0, 1, cells_.srv.GetAddressOf());
-    ctx_->DrawInstanced(132 * 28, (UINT)cellList_.size(), 0, 0);
+    ID3D11ShaderResourceView* vs[3] = {cells_.srv.Get(), parts_.srv.Get(), occluders_.srv.Get()};
+    ctx_->VSSetShaderResources(0, 3, vs);
+    ctx_->DrawInstancedIndirect(args_.b.Get(), 0);
     ctx_->OMSetRenderTargets(0, nullptr, nullptr); ctx_->OMSetDepthStencilState(nullptr, 0);
 
     if (tm) ctx_->End(tm->m[0].Get());
@@ -303,12 +339,15 @@ void Renderer::frame(double t, double dt, double intro) {
     // 2. motes
     const UINT zero[4]{};
     for (auto& b : layerBuf_) ctx_->ClearUnorderedAccessViewUint(b.uav.Get(), zero);
-    ID3D11UnorderedAccessView* uavs[3] = {layerBuf_[0].uav.Get(), layerBuf_[1].uav.Get(), layerBuf_[2].uav.Get()}, *noUav[3]{};
-    ID3D11ShaderResourceView* in[2] = {jobs_.srv.Get(), occSrv_.Get()};
-    ctx_->CSSetShader(splatCS_.Get(), nullptr, 0);
-    ctx_->CSSetUnorderedAccessViews(0, 3, uavs, nullptr); ctx_->CSSetShaderResources(0, 2, in);
-    ctx_->Dispatch((UINT)jobList_.size(), 1, 1);
-    ctx_->CSSetUnorderedAccessViews(0, 3, noUav, nullptr); ctx_->CSSetShaderResources(0, 2, none);
+    ID3D11UnorderedAccessView* uavs[3] = {layerBuf_[0].uav.Get(), layerBuf_[1].uav.Get(), layerBuf_[2].uav.Get()};
+    ctx_->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+    for (int i = 0; i < Kinds; i++) {
+        if (jobList_[i].empty()) continue;
+        ID3D11ShaderResourceView* in[5] = {jobs_[i].srv.Get(), occSrv_.Get(), cells_.srv.Get(), parts_.srv.Get(), cdf_.srv.Get()};
+        ctx_->CSSetShader(moteCS_[i].Get(), nullptr, 0); ctx_->CSSetShaderResources(0, 5, in);
+        ctx_->Dispatch((UINT)jobList_[i].size(), 1, 1);
+    }
+    ctx_->CSSetUnorderedAccessViews(0, 3, noUav, nullptr); ctx_->CSSetShaderResources(0, 5, none);
     for (int i = 0; i < 3; i++) draw(layer_[i], resolvePS_.Get(), {layerBuf_[i].srv.Get()});
 
     if (tm) ctx_->End(tm->m[1].Get());
@@ -356,6 +395,29 @@ void Renderer::savePng(const wchar_t* path) {
     Com<IWICBitmapFrameEncode> fr; check(e->CreateNewFrame(&fr, nullptr), "frame"); check(fr->Initialize(nullptr), "frame");
     check(fr->SetSize(w_, h_), "size"); WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR; check(fr->SetPixelFormat(&pf), "format");
     check(fr->WritePixels(h_, w_ * 3, (UINT)px.size(), px.data()), "pixels"); check(fr->Commit(), "commit"); check(e->Commit(), "commit");
+}
+
+double Renderer::clearance() {
+    D3D11_BUFFER_DESC d; parts_.b->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Com<ID3D11Buffer> st; check(dev_->CreateBuffer(&d, nullptr, &st), "staging"); ctx_->CopyResource(st.Get(), parts_.b.Get());
+    D3D11_MAPPED_SUBRESOURCE m; check(ctx_->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m), "Map");
+    double best = 1e9;
+    for (size_t i = 0; i < cellList_.size(); i++) {
+        double cx = prev_.pos.x - cellList_[i].x * kPitch, cz = prev_.pos.z - cellList_[i].z * kPitch;
+        if (std::hypot(cx - 48, cz - 48) > 250) continue;
+        for (uint32_t k = 0; k < kSlots; k++) {
+            const float* p = (const float*)m.pData + (i * kSlots + k) * 24;      // PartRec: c taper, h top, ax, az, rnd, flags
+            uint32_t f; memcpy(&f, p + 20, 4); if (!(f & 2) || p[5] <= 0) continue;
+            double x = cx - p[0], y = prev_.pos.y - p[1], z = cz - p[2], g = std::max(1.0f, p[3]), q[3];
+            const float *ax = p + 8, *az = p + 12; double uy[3] = {az[1] * ax[2] - az[2] * ax[1], az[2] * ax[0] - az[0] * ax[2], az[0] * ax[1] - az[1] * ax[0]};
+            q[0] = std::max(std::fabs(x * ax[0] + y * ax[1] + z * ax[2]) - p[4] * g, 0.0);
+            q[1] = std::max(std::fabs(x * uy[0] + y * uy[1] + z * uy[2]) - p[5], 0.0);
+            q[2] = std::max(std::fabs(x * az[0] + y * az[1] + z * az[2]) - p[6] * g, 0.0);
+            best = std::min(best, std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]));
+        }
+    }
+    ctx_->Unmap(st.Get(), 0);
+    return best;
 }
 
 std::string Renderer::debugMessages() {

@@ -129,6 +129,24 @@ int sequence(wchar_t** a) {
     return 0;
 }
 
+// /clear <first seed> <seeds> <log.txt>: flies 20 minutes per seed and reports how near the camera gets to anything solid
+int clearances(wchar_t** a) {
+    FILE* f; if (_wfopen_s(&f, a[4], L"w")) return 1;
+    Options o; o.autoQuality = false; o.quality = 0.01; double lowTime = 0, total = 0;
+    for (int s = _wtoi(a[2]), n = s + _wtoi(a[3]); s < n; s++) {
+        Renderer r(nullptr, 64, 27, (uint32_t)s, o); double best = 1e9, at = 0, was = 0; std::string lows;
+        for (double t = 0; t < 1200; t += 0.5) {
+            r.frame(t, 0.5, 1); double c = r.clearance(); if (c < best) { best = c; at = t; }
+            double low = direct((uint32_t)s, t).low; lowTime += low > 0.95; total++;
+            if (low > 0.95 && was <= 0.95) lows += " " + std::to_string((int)t);
+            was = low;
+        }
+        fprintf(f, "seed %d  nearest %.1f m at t=%.1f  (height %.0f)  low from%s\n", s, best, at, direct((uint32_t)s, at).pos.y, lows.c_str());
+    }
+    fprintf(f, "time spent low %.1f%%\n", 100 * lowTime / total); fclose(f);
+    return 0;
+}
+
 int shot(int argc, wchar_t** a) {
     uint32_t seed = (uint32_t)_wtoi(a[2]); double t = _wtof(a[3]);
     int w = argc > 6 ? _wtoi(a[5]) : 3440, h = argc > 6 ? _wtoi(a[6]) : 1440;
@@ -140,7 +158,7 @@ int shot(int argc, wchar_t** a) {
     r.savePng(a[4]);
     FILE* f; if (!_wfopen_s(&f, (std::wstring(a[4]) + L".txt").c_str(), L"w")) {
         Scene s = direct(seed, t);
-        fprintf(f, "gpu %.2f ms  motes %.1fM  swell %.2f  blocks to river %d  next swells at", r.gpuMs(), r.motes() / 1e6, s.swell, (32 - (int)(s.pos.x / 96)) & 63);
+        fprintf(f, "gpu %.2f ms  motes %.1fM  swell %.2f  low %.2f  y %.0f  blocks to river %d  next swells at", r.gpuMs(), r.motes() / 1e6, s.swell, s.low, s.pos.y, (32 - (int)(s.pos.x / 96)) & 63);
         for (int k = 0; k < 4; k++) fprintf(f, " %.0f", swellCentre(seed, k));
         fprintf(f, "\n%s", r.debugMessages().c_str()); fclose(f);
     }
@@ -158,6 +176,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         if (m == L"/shot" && argc > 4) return shot(argc, a);
         if (m == L"/seq" && argc > 6) return sequence(a);
+        if (m == L"/clear" && argc > 4) return clearances(a);
         if (m == L"/bench" && argc > 5) return run(Mode::Bench, nullptr, (uint32_t)_wtoi(a[2]), _wtof(a[3]), _wtof(a[4]), a[5]);
         if (m == L"/w") return run(Mode::Window, nullptr, argc > 2 ? (uint32_t)_wtoi(a[2]) : seed, argc > 3 ? _wtof(a[3]) : 0, 0, nullptr);
         if (m.starts_with(L"/p")) {     // "/p 1234" or "/p:1234"

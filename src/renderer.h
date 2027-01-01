@@ -26,6 +26,7 @@ public:
     void savePng(const wchar_t* path);
     bool reloadShaders(std::string& err);
     std::string debugMessages();
+    double clearance();                     // metres from the camera to the nearest solid wall (slow, for testing)
     double gpuMs() const { return gpuMs_; }
     const double* stageMs() const { return stage_; }   // occluders, motes, everything after
     double quality() const { return q_; }
@@ -34,10 +35,12 @@ public:
 private:
     struct Tex { Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> srv; Com<ID3D11RenderTargetView> rtv; int w = 0, h = 0; };
     struct Buf { Com<ID3D11Buffer> b; Com<ID3D11ShaderResourceView> srv; Com<ID3D11UnorderedAccessView> uav; UINT cap = 0; };
-    struct Job { int32_t cx, cz; uint32_t start; float invN; float clear, cap; };
-    struct Cell { int32_t x, z; float clear, cap; };     // distance from the flight path, height limit beneath it
+    struct Job { uint32_t cell, start; float energy; uint32_t pad; };
+    struct Cell { int32_t x, z; float path[3]; uint32_t pad; };     // where the flight path crosses it: see common.hlsli
+    enum Kind { Structure, Traffic, Ground, Effects, Kinds };
 
     Tex makeTex(int w, int h, DXGI_FORMAT f);
+    void makeGpu(Buf& b, UINT stride, UINT count);
     void makeDynamic(Buf& b, UINT stride, UINT count);
     template <class T> void upload(Buf& b, const std::vector<T>& v);
     void buildCells(const Scene& s, int camX, int camZ);
@@ -48,16 +51,16 @@ private:
     HWND hwnd_; int w_, h_; uint32_t seed_; Options opt_;
     Com<ID3D11Device> dev_; Com<ID3D11DeviceContext> ctx_; Com<IDXGISwapChain3> swap_;
     Com<ID3D11VertexShader> occVS_, fullVS_;
-    Com<ID3D11ComputeShader> splatCS_;
+    Com<ID3D11ComputeShader> layoutCS_, moteCS_[Kinds];
     Com<ID3D11PixelShader> resolvePS_, mistPS_, feedbackPS_, downPS_, upPS_, finalPS_;
     Com<ID3D11Buffer> cbFrame_, cbPass_;
     Com<ID3D11SamplerState> lin_;
     Com<ID3D11RasterizerState> raster_;
     Com<ID3D11DepthStencilState> dsOn_;
     Com<ID3D11DepthStencilView> dsv_; Com<ID3D11ShaderResourceView> occSrv_; int ow_, oh_;
-    Buf layerBuf_[3], jobs_, cells_;
+    Buf layerBuf_[3], jobs_[Kinds], cells_, parts_, cdf_, occluders_, args_;
     Tex layer_[3], mist_, hist_[2], down_[6], up_[5], out_;
-    std::vector<Job> jobList_; std::vector<Cell> cellList_; std::vector<double> weight_, gain_;
+    std::vector<Job> jobList_[Kinds]; std::vector<Cell> cellList_; std::vector<double> weight_; std::vector<char> mega_;
     Scene prev_{}; bool hasPrev_ = false;
     uint32_t frame_ = 0, motes_ = 0;
     struct Timer { Com<ID3D11Query> dis, a, b, m[2]; bool live = false; } timers_[6];

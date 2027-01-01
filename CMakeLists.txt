@@ -10,7 +10,9 @@ set(GEN ${CMAKE_BINARY_DIR}/gen)
 file(MAKE_DIRECTORY ${GEN})
 # name | file | entry | profile   (keep in step with kShaders in renderer.cpp)
 set(SHADERS
-  "occluderVS|occluder|main|vs_5_0" "splatCS|splat|main|cs_5_0" "fullVS|final|FullVS|vs_5_0"
+  "occluderVS|occluder|main|vs_5_0" "fullVS|final|FullVS|vs_5_0"
+  "layoutCS|layout|main|cs_5_0" "structureCS|structure|main|cs_5_0" "trafficCS|traffic|main|cs_5_0"
+  "groundCS|ground|main|cs_5_0" "effectsCS|effects|main|cs_5_0"
   "resolvePS|final|ResolvePS|ps_5_0" "mistPS|mist|main|ps_5_0" "feedbackPS|feedback|main|ps_5_0"
   "downPS|bloom|DownPS|ps_5_0" "upPS|bloom|UpPS|ps_5_0" "finalPS|final|main|ps_5_0")
 foreach(S ${SHADERS})
@@ -21,7 +23,7 @@ foreach(S ${SHADERS})
   list(GET P 3 PR)
   add_custom_command(OUTPUT ${GEN}/${N}.h
     COMMAND ${FXC} /nologo /O3 /T ${PR} /E ${EN} /Vn g_${N} /Fh ${GEN}/${N}.h ${SD}/${F}.hlsl
-    DEPENDS ${SD}/${F}.hlsl ${SD}/common.hlsli VERBATIM)
+    DEPENDS ${SD}/${F}.hlsl ${SD}/common.hlsli ${SD}/splat.hlsli VERBATIM)
   list(APPEND HEADERS ${GEN}/${N}.h)
 endforeach()
 
