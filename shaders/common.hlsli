@@ -121,7 +121,7 @@ static const uint NPARTS = 24;
 #define R_BAR 7
 #define R_GARDEN 8
 
-// ---- landmarks: one per 4x4 blocks, most of the time. Placement is mirrored by megaCell() in renderer.cpp ----
+// ---- landmarks: one per 4x4 blocks, most of the time. Placement is mirrored by megaAt() in renderer.cpp ----
 #define M_TWIST 0
 #define M_DIAMOND 1
 #define M_RING 2
@@ -133,6 +133,11 @@ static const uint NPARTS = 24;
 #define M_PYRAMID 8
 #define M_LAUNCH 9
 #define M_HYPER 10
+// rare places: you come across one every few minutes
+#define M_PORT 11       // only on the river bank
+#define M_STADIUM 12
+#define M_FAIR 13
+#define M_DOCK 14       // a starship being built
 // One visible block, and where the flight path crosses it. Set per block before asking about its layout:
 // the path is kept clear of anything tall.
 struct Cell { int2 id; float3 path; uint pad; };    // path = lowest and highest z (from the block's origin), lowest height
@@ -143,13 +148,16 @@ int megaType(int2 cell) {
     bool on = (uint)(cell.x & 3) == (u.x & 3) && (uint)(cell.y & 3) == (u.y & 3) && (u.z & 255) < 225 && !isRiver(cell.x);
     if (!on) return -1;
     uint r = (u.z >> 8) % 100u;
-    if (gClear <= (r >= 14 && (r - 14) % 9u == 2 ? 122.0 : 87.0)) return -1;     // mirrored by megaCell()
+    bool bank = (cell.x & 63) == 31 || (cell.x & 63) == 34, rare = r >= 96 && r < 99;
+    if (gClear <= (!bank && !rare && r >= 14 && (r - 14) % 9u == 2 ? 122.0 : 87.0)) return -1;     // all of this is mirrored by megaAt()
+    if (bank && (u.x >> 8) % 10u < 8) return M_PORT;
+    if (rare && !bank) return M_STADIUM + (r - 96);
     if (r < 4) return M_ELEVATOR;
     if (r < 14) return M_LAUNCH;
     r = (r - 14) % 9u; return r < 7 ? (int)r : r == 7 ? M_PYRAMID : M_HYPER;
 }
 uint megaParts(int t) {        // at most FIXED
-    static const uint n[11] = {38, 40, 44, 51, 32, 50, 41, 52, 34, 36, 50}; return n[t];
+    static const uint n[15] = {38, 40, 44, 51, 32, 50, 41, 52, 34, 36, 50, 58, 60, 35, 45}; return n[t];
 }
 float2 blockMid(int2 cell) {
     return (float2(roadHalfX(cell.x), roadHalfZ(cell.y)) + PITCH - float2(roadHalfX(cell.x + 1), roadHalfZ(cell.y + 1))) * 0.5;
@@ -312,6 +320,56 @@ Part megaPart(int2 cell, int type, uint k) {
         else if (k == 32) p = slab(float3(o.x + 9, 105, o.y), float3(13, 0.7, 0.9), 0);                                       // hammerhead crane
         else p = slab(float3(m.x - 24 + 13 * (k - 33) + 6.5, 9, m.y + 29), float3(3, 0.5, 0.5), 0);
         p.top = 110;
+    } else if (type == M_PORT) {    // container port: a yard, two ship-to-shore cranes reaching over the avenue, and a ship alongside
+        float s = (cell.x & 63) == 31 ? 1 : -1, ship = s > 0 ? 127 : -19, wet = s > 0 ? 74 : 11, land = s > 0 ? 58 : 27;
+        if (k < 30) { uint i = k % 15, lev = k / 15; float3 t = cellHash(cell, 430 + k), u = cellHash(cell, 430 + i); if (t.x > (lev ? 0.45 : 0.92) || (lev && u.x > 0.92)) return p; p = box(float3(land - s * (10 + 5.5 * (i % 5)), 1.3 + 2.65 * lev, m.y + ((i / 5) - 1.0) * 19 - 2), float3(1.25, 1.3, 6.1), 0); p.win = 6; }
+        else if (k < 42) { uint i = k - 30; p = box(float3(ship + ((i % 3) - 1.0) * 3.2, WATER_Y + 10.4 + 2.65 * ((i * 7 + (uint)(q.x * 3)) % 3), m.y - 17 + 12.8 * (i / 3)), float3(1.25, 1.3, 6), 0); p.h.y *= 1; p.win = 6; }
+        else if (k == 42) { p = slab(float3(ship, WATER_Y + 4.5, m.y), float3(6, 4.5, 32), 0); dress(W_PLATE, 0); }
+        else if (k == 43) { p = slab(float3(ship, WATER_Y + 5, m.y - 32), float3(4.2, 5, 4.2), 0.785); }
+        else if (k == 44) { p = box(float3(ship, WATER_Y + 16, m.y + 29), float3(5, 7, 2.6), 0); dress(W_LEDGE, R_DISH); }
+        else if (k == 45) { p = cyl(float3(ship, WATER_Y + 25, m.y + 29.5), 1.3, 3, 0.8); p.win = 0; }
+        else if (k < 56) {
+            uint c = (k - 46) / 5, i = (k - 46) % 5; float z = m.y + (c ? 15 : -15) + 6 * osc(0.03, c * 2.0 + q.y * 9), x0 = s > 0 ? 45 : 41, x1 = ship + s * 9;
+            if (i < 2) { p = slab(float3(i ? wet : land, 19, z), float3(0.8, 19, 5), 0); p.lat = 3; p.solid = false; }
+            else if (i == 2) p = slab(float3((x0 + x1) * 0.5, 39, z), float3(abs(x1 - x0) * 0.5, 1.1, 1.4), 0);
+            else if (i == 3) { p = slab(float3(wet, 47, z), float3(0.7, 7, 1.2), 0); p.taper = 0.4; }
+            else { p = box(float3(land, 42, z), float3(3.5, 2, 2), 0); p.win = 1; }
+        } else if (k == 56) { p = box(float3(m.x - s * 27, 7, m.y + 30), float3(6, 7, 6), 0); p.win = 2; dress(W_CORE, R_SOLAR); }
+        else { p = box(float3(m.x - s * 27, 15, m.y - 30), float3(2.5, 15, 2.5), 0); p.taper = 1.2; dress(W_LEDGE, R_DISH); }
+        p.top = 46;
+    } else if (type == M_STADIUM) { // three steps of seats, a ring of roof, four floodlight masts
+        if (k < 48) { uint t = k >> 4; float a = ((k & 15) + 0.5) / 16 * TAU; float2 rr = float2(21.5 + 5 * t, 24 + 5 * t); float3 d = float3(cos(a), 0, sin(a)); float h = t == 0 ? 2 : t == 1 ? 4.5 : 7.5; p = box(float3(m.x + rr.x * d.x, h, m.y + rr.y * d.z), float3(2.5, h, rr.y * 0.2), a); if (t < 2) p.win = 0; else dress(W_FIN, 0); }
+        else if (k < 56) { float a = (k - 47.5) / 8 * TAU; float3 d = float3(cos(a), 0, sin(a)), in_ = normalize(d + float3(0, 0.18, 0)); p = bar(float3(m.x + 29 * d.x, 20, m.y + 31.5 * d.z), in_, float3(-d.z, 0, d.x), float3(6, 0.35, 12)); p.lat = 1; }
+        else { float a = (k - 56) * 1.5707963 + 0.785; p = slab(float3(m.x + 40 * cos(a), 21, m.y + 42 * sin(a)), float3(0.7, 21, 0.7), a); p.lat = 2; }
+        p.top = 42;
+    } else if (type == M_FAIR) {    // big wheel, carousel, drop tower, tents and stalls; the lights and rides are in effects.hlsl
+        if (k < 4) { float sx = k & 1 ? 1 : -1, sz = k & 2 ? 1 : -1; float3 top = float3(m.x, 30, m.y - 16 + sz * 2.6), foot = float3(m.x + sx * 12, 0, m.y - 16 + sz * 4), d = normalize(top - foot); p = bar((top + foot) * 0.5, d, normalize(cross(d, float3(1, 0, 0))), float3(length(top - foot) * 0.5, 0.5, 0.5)); }
+        else if (k == 4) { p = bar(float3(m.x, 30, m.y - 16), float3(1, 0, 0), float3(0, -1, 0), float3(1.8, 3.2, 1.8)); p.round = 1; }
+        else if (k < 17) { uint i = (k - 5) >> 1; bool roof = (k - 5) & 1; float a = i * 1.047 + 0.4; float3 t = cellHash(cell, 450 + i); float R = 3.2 + 2 * t.x; p = disc(float3(m.x + 23 * cos(a), roof ? 5.4 : 1.7, m.y + 15 + 17 * sin(a)), roof ? R * 1.12 : R, roof ? 2 : 1.7); if (roof) p.taper = 0.06; }
+        else if (k == 17) p = disc(float3(m.x, 0.6, m.y + 15), 8.5, 0.6);
+        else if (k == 18) { p = disc(float3(m.x, 8, m.y + 15), 9.4, 2); p.taper = 0.1; }
+        else if (k == 19) p = disc(float3(m.x, 3.6, m.y + 15), 1.3, 2.6);
+        else if (k == 20) { p = slab(float3(m.x + 28, 24, m.y - 27), float3(1.1, 24, 1.1), 0); p.lat = 2; }
+        else { uint i = k - 21; float sx = i & 1 ? 1 : -1; p = box(float3(m.x + sx * 33, 1.8, m.y - 30 + 11 * (i >> 1)), float3(1.5, 1.8, 3.4), 0); p.win = 3; }
+        p.top = 56;
+    } else if (type == M_DOCK) {    // a starship on the slip, gantries over it
+        #define HULL(z, rad, half_) bar(float3(m.x, 15, m.y + (z)), float3(1, 0, 0), float3(0, -1, 0), float3(rad, half_, rad)); p.round = 1
+        if (k == 0) { p = HULL(28, 6.5, 6); p.taper = 0.12; }
+        else if (k == 1) { p = HULL(15, 6.5, 7); p.win = 1; }
+        else if (k == 2) { p = HULL(7, 8, 1); }
+        else if (k == 3) { p = HULL(-4, 9, 10); dress(W_PLATE, 0); }
+        else if (k == 4) { p = HULL(-15, 10, 1); }
+        else if (k == 5) { p = HULL(-20, 7.5, 4); dress(W_PIPE, 0); }
+        else if (k == 6) { p = HULL(-26.5, 10.5, 2.5); dress(W_PLATE, 0); }
+        else if (k < 11) { float a = (k - 7) * 1.5707963 + 0.785; p = bar(float3(m.x + 5.6 * cos(a), 15 + 5.6 * sin(a), m.y - 31.5), float3(1, 0, 0), float3(0, -1, 0), float3(3.4, 2.5, 3.4)); p.round = 1; p.taper = 0.5; }
+        else if (k < 14) { float a = (k - 11) * (TAU / 3) + 1.5707963; float3 d = float3(cos(a), sin(a), 0); p = bar(float3(m.x, 15, m.y - 20) + d * 12, d, float3(0, 0, 1), float3(6, 0.5, 5)); p.taper = 1; }
+        else if (k == 14) { p = box(float3(m.x, 25, m.y + 0), float3(2.6, 2, 6), 0); dress(W_LEDGE, 0); }
+        else if (k < 27) { uint g = (k - 15) / 3, i = (k - 15) % 3; float z = m.y - 27 + 18 * g; if (i < 2) { p = slab(float3(m.x + (i ? 17 : -17), 17, z), float3(1.2, 17, 1.6), 0); p.lat = 2; } else { p = slab(float3(m.x, 35, z), float3(18.5, 1.3, 1.6), 0); p.lat = 2; } }      // gantries
+        else if (k < 33) { uint i = k - 27; p = slab(float3(m.x + (i & 1 ? 14.5 : -14.5), 8 + 9 * (i >> 1), m.y), float3(1.6, 0.3, 28), 0); }            // walkways
+        else if (k < 35) p = slab(float3(m.x + (k & 1 ? 20 : -20), 2, m.y), float3(1.6, 2, 33), 0);
+        else if (k < 41) p = slab(float3(m.x, 2.6, m.y - 25 + 10 * (k - 35)), float3(5, 2.6, 1), 0);                                                       // cradle
+        else { uint i = k - 41; p = box(float3(m.x + (i & 1 ? 29 : -29), 5 + 4 * (i >> 1), m.y - 22 + 21 * (i >> 1)), float3(5, 5 + 4 * (i >> 1), 8), 0); p.win = 2; dress(i & 1 ? W_CORE : W_PIPE, i & 2 ? R_FANS : R_SOLAR); }
+        p.top = 38;
     } else {                        // hyperboloid: a waisted tube spun from straight members
         H = 310 + 70 * r.x;
         #define WAIST(g) (29 * sqrt(0.28 + 2.1 * ((g) - 0.6) * ((g) - 0.6)))

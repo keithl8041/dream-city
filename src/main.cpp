@@ -55,7 +55,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 int run(Mode mode, HWND parent, uint32_t seed, double t0, double seconds, const wchar_t* logPath) {
-    g_mode = mode; g_start = GetTickCount64();
+    g_mode = mode; g_start = GetTickCount64(); g_haveMouse = GetCursorPos(&g_mouse) != 0;
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = L"DreamCityWnd";
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH); wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);

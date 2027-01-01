@@ -72,7 +72,9 @@ int megaAt(int x, int z, uint32_t seed, float clear) {
     U3 v = pcg3((uint32_t)(x >> 2), (uint32_t)(z >> 2), seed + 324679u);
     if ((x & 3) != (int)(v.x >> 8 & 3) || (z & 3) != (int)(v.y >> 8 & 3) || (v.z >> 8 & 255) >= 225 || (x & 63) == 32 || (x & 63) == 33) return -1;
     int r = (v.z >> 16) % 100, t = r < 4 ? 7 : r < 14 ? 9 : (r - 14) % 9 < 7 ? (r - 14) % 9 : (r - 14) % 9 == 7 ? 8 : 10;
-    return clear > (t == 2 ? 122.0f : 87.0f) ? t : -1;
+    bool bank = (x & 63) == 31 || (x & 63) == 34, rare = r >= 96 && r < 99;
+    if (clear <= (!bank && !rare && t == 2 ? 122.0f : 87.0f)) return -1;
+    return bank && (v.x >> 16) % 10 < 8 ? 11 : rare && !bank ? 12 + r - 96 : t;
 }
 
 Renderer::Renderer(HWND hwnd, int w, int h, uint32_t seed, Options opt)
