@@ -5,7 +5,7 @@
 
 namespace {
 constexpr double kTau = 6.283185307179586;
-constexpr double kSlot = 270;       // one swell per slot, jittered: gaps of 3-6 minutes
+constexpr double kSlot = 270;       // one swell per slot, jittered: gaps of 3-5 minutes
 
 double rnd(uint32_t seed, uint32_t k) {
     uint32_t h = seed * 2654435761u ^ (k + 0x9E3779B9u) * 2246822519u;
@@ -13,6 +13,7 @@ double rnd(uint32_t seed, uint32_t k) {
     return h / 4294967296.0;
 }
 double smooth(double a, double b, double x) { x = std::clamp((x - a) / (b - a), 0.0, 1.0); return x * x * (3 - 2 * x); }
+double glide(double a, double b, double x) { x = std::clamp((x - a) / (b - a), 0.0, 1.0); return x * x * x * (x * (6 * x - 15) + 10); }     // softer still at both ends
 
 // sky, mist low (w density), mist high (w brightness), warm, cool, edge, headlights, tail lights
 const F4 kPalettes[5][8] = {
@@ -30,7 +31,7 @@ const F4 kPalettes[5][8] = {
 }
 
 double swellCentre(uint32_t seed, int k) {     // the first one waits until the first low pass is over
-    return k == 0 ? 170 + 20 * rnd(seed, 100) : k * kSlot + 135 + 90 * (rnd(seed, 100 + k) - 0.5);
+    return k == 0 ? 195 + 20 * rnd(seed, 100) : k * kSlot + 135 + 60 * (rnd(seed, 100 + k) - 0.5);
 }
 
 namespace {
@@ -45,21 +46,21 @@ double highZ(const Path& p, double t) { return p.z0 + 260 * std::sin(t * 0.0083 
 
 // Low passes: between swells the camera lines up with a boulevard, sinks between the towers, and climbs away.
 struct Pass { double from = 0, to = 0, z = 0; bool on = false; };     // from..to = time spent low, or hopping between two lows
-constexpr double kAlign = 57, kSink = 30, kHold = 12, kLead = 8;       // seconds
+constexpr double kAlign = 72, kSink = 66, kHold = 16, kLead = 32;       // seconds
 constexpr double kLowY = 92;
-// The sink and climb may overlap the faint beginning and end of a swell, the low stretch never does.
+// Long, slow glides: most of a minute each way. They may overlap the faint ends of a swell, the low stretch never does.
 
 bool riverNear(const Path& p, double t) {
-    int a = (int)(pathX(p, t - 45) / 96), b = (int)(pathX(p, t + 45) / 96);
+    int a = (int)(pathX(p, t - 50) / 96), b = (int)(pathX(p, t + 50) / 96);
     for (int c = a; c <= b; c++) if ((c & 63) >= 30 && (c & 63) <= 36) return true;
     return false;
 }
 struct Gap { Pass p[2]; double z = 0; bool on = false; };
 Gap findPasses(uint32_t seed, int k, const Path& p) {      // in the gap before swell k
     Gap g;
-    double lo = k == 0 ? 20 + kSink : swellCentre(seed, k - 1) + 20 + kSink + kHold, hi = swellCentre(seed, k) - 25 - kSink - kHold, best = 480;
+    double lo = k == 0 ? 14 + kSink : swellCentre(seed, k - 1) + 8 + kSink + kHold, hi = swellCentre(seed, k) - kSink - kHold, best = 480;
     for (int two = 1; two >= 0 && !g.on; two--) {
-        double gapLen = std::min(hi - lo, 110.0);
+        double gapLen = std::min(hi - lo, 175.0);
         if (two && gapLen < 2 * (kSink + kHold) + 8) continue;
         for (double m = lo; m <= (two ? hi - gapLen : hi); m += 3) {
             bool river = riverNear(p, m) || (two && riverNear(p, m + gapLen));
@@ -98,9 +99,9 @@ void lowPass(uint32_t seed, const Path& p, double t, double& low, double& across
     int k0 = (int)std::floor(t / kSlot);
     for (int k = std::max(k0 - 1, 0); k <= k0 + 2 && !off; k++) {
         const Gap& g = passes(seed, k); if (!g.on) continue;
-        for (auto& q : g.p) if (q.on) low = std::max(low, smooth(q.from - kSink, q.from, t) * (1 - smooth(q.to, q.to + kSink, t)));
+        for (auto& q : g.p) if (q.on) low = std::max(low, glide(q.from - kSink, q.from, t) * (1 - glide(q.to, q.to + kSink, t)));
         double in = g.p[0].from - kSink + kLead, out = (g.p[1].on ? g.p[1].to : g.p[0].to) + kSink - kLead;
-        across += smooth(in - kAlign, in, t) * (1 - smooth(out, out + kAlign, t)) * (g.z - highZ(p, t));
+        across += glide(in - kAlign, in, t) * (1 - glide(out, out + kAlign, t)) * (g.z - highZ(p, t));
     }
 }
 V3 pathAt(uint32_t seed, const Path& p, double t, double& low, double& across) {
